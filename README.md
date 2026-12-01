@@ -6,6 +6,12 @@
 
 ![h.i.t.r](dist/apercu-interface.png)
 
+## Personnalisation (Écosystème)
+
+h.i.t.r fait partie de l'**Écosystème** : depuis l'appli hub, change ses couleurs de base, sa police et la
+taille du texte, et déplace, masque ou renomme chacun de ses contrôles, page par page. Les couleurs des
+substances restent gérées par h.i.t.r. Module copié dans `external/eco_skin` (spec 1).
+
 ## 50 substances
 
 Cannabis · Kétamine · LSD · Psilocybine · DMT · MDMA · Cocaïne · Speed · Méthamphétamine · Héroïne · Alcool · GHB · Lean · Xanax · Mescaline · Ayahuasca · Salvia · 2C-B · Protoxyde · Crack · Caféine · Poppers · Datura · 3-MMC · DXM · Morphine · Opium · Fentanyl · Tramadol · Kratom · Ecstasy · 4-MMC · PCP · Ibogaïne · 5-MeO-DMT · LSA · DOM · Amanite · Muscade · Absinthe · Adderall · Modafinil · CBD · Nicotine · Kava · Khat · Zolpidem · Spice · Solvants · DPH

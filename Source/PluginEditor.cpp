@@ -49,7 +49,9 @@ static void drawGlassPanel (Graphics& g, Rectangle<int> area, const String& titl
 }
 
 //==============================================================================
-HitrLookAndFeel::HitrLookAndFeel()
+HitrLookAndFeel::HitrLookAndFeel() { refreshColours(); }
+
+void HitrLookAndFeel::refreshColours()
 {
     setColour (PopupMenu::backgroundColourId, Colour (0xff0a0d12));
     setColour (PopupMenu::highlightedBackgroundColourId, Colour (0xff3d7bff).withAlpha (0.35f));
@@ -263,6 +265,8 @@ Font HitrLookAndFeel::getPopupMenuFont() { return hui::font (15.f); }
 //==============================================================================
 Knob::Knob (AudioProcessorValueTreeState& s, const String& id, const String& t, const String& tip) : title (t)
 {
+    setComponentID (id);
+    setName (t);
     slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
     slider.setMouseDragSensitivity (220);
@@ -289,6 +293,8 @@ void Knob::paint (Graphics& g)
 
 Pill::Pill (AudioProcessorValueTreeState& s, const String& id, const String& text, const String& tip)
 {
+    setComponentID (id);
+    setName (text);
     button.setButtonText (text);
     button.setClickingTogglesState (true);
     button.setTooltip (tip);
@@ -300,6 +306,8 @@ Segmented::Segmented (AudioProcessorValueTreeState& s, const String& id, const S
 {
     auto* prm = dynamic_cast<AudioParameterChoice*> (s.getParameter (id));
     jassert (prm != nullptr);
+    setComponentID (id);
+    if (prm != nullptr) setName (prm->getName (40));
     for (int i = 0; i < prm->choices.size(); ++i)
     {
         auto* b = buttons.add (new TextButton (prm->choices[i]));
@@ -1424,7 +1432,9 @@ HitrEditor::HitrEditor (HitrProcessor& p)
     setResizable (true, true);
     setResizeLimits ((int) (baseW * 0.7f), (int) (baseH * 0.7f), (int) (baseW * 1.6f), (int) (baseH * 1.6f));
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (baseW / baseH);
-    setSize ((int) baseW, (int) baseH);
+    setupSkin();
+    const auto ws = skin.windowSize ((int) baseW, (int) baseH);
+    setSize (ws.getWidth(), ws.getHeight());
     setPage (0);
     refreshPresets();
     applyModeColours();
@@ -1432,6 +1442,56 @@ HitrEditor::HitrEditor (HitrProcessor& p)
 }
 
 HitrEditor::~HitrEditor() { setLookAndFeel (nullptr); }
+
+//==============================================================================
+// Ecosysteme : couleurs, police, taille, et position / visibilite / nom de chaque controle.
+void HitrEditor::setupSkin()
+{
+   #define HITR_ADD(n, argb, label, group) skin.addColour (#n, String::fromUTF8 (label), Colour ((uint32) argb), String::fromUTF8 (group));
+    HITR_COLOURS (HITR_ADD)
+   #undef HITR_ADD
+    skin.addFont ("main", "Police");
+
+    for (int i = 0; i < tabs.size(); ++i)
+        skin.registerControl (*tabs[i], "tab." + String (i), {}, "Onglets");
+    for (int i = 0; i < slotBtns.size(); ++i)
+        skin.registerControl (*slotBtns[i], "slot." + String (i), {}, String::fromUTF8 ("En-tête"));
+    int n = 0;
+    for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn, &pageResetBtn })
+        skin.registerControl (*b, "header." + String (n++), {}, String::fromUTF8 ("En-tête"));
+    for (int i = 0; i < tiles.size(); ++i)
+        skin.registerControl (*tiles[i], "tile." + String (i), "Substance " + String (i + 1), "Substances", eco::canMove | eco::canHide);
+    skin.registerControl (layer2, "layer2", "Couche 2", "Substances", eco::canMove | eco::canHide);
+    skin.registerControl (layer3, "layer3", "Couche 3", "Substances", eco::canMove | eco::canHide);
+    skin.registerControl (tripView, "tripview", "Visuel du trip", "Affichage", eco::canMove | eco::canHide);
+
+    std::map<String, int> used;
+    for (auto& [c, pg] : pageOf)
+    {
+        auto key = c->getComponentID().isNotEmpty() ? c->getComponentID() : c->getName();
+        if (key.isEmpty()) key = "item";
+        key = key.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+        auto id = "p" + String (pg) + "." + key;
+        if (const int k = used[id]++; k > 0) id << "-" << k;
+        const auto group = isPositiveAndBelow (pg, tabs.size()) ? tabs[pg]->getButtonText() : "Page " + String (pg + 1);
+        const bool hasText = dynamic_cast<Button*> (c) != nullptr || dynamic_cast<Label*> (c) != nullptr;
+        skin.registerControl (*c, id, {}, group, hasText ? eco::allFlags : (eco::canMove | eco::canHide));
+    }
+
+    skin.onChange = [this]
+    {
+       #define HITR_SET(n, argb, label, group) hui::n = skin.colour (#n);
+        HITR_COLOURS (HITR_SET)
+       #undef HITR_SET
+        hui::fontFamily = skin.fontFamily();
+        hui::fontScale = skin.fontScale();
+        lnf.refreshColours();
+        sendLookAndFeelChange();
+        rebuildBackground();
+        repaint();
+    };
+    skin.attach (*this);
+}
 
 void HitrEditor::place (Component& c, int pg)
 {
@@ -1943,4 +2003,5 @@ void HitrEditor::resized()
     if (browser.isVisible())
         browser.setBounds (getLocalBounds().withTrimmedTop (S (70)));
     rebuildBackground();
+    skin.applyLayout(); // Ecosysteme, toujours en dernier
 }

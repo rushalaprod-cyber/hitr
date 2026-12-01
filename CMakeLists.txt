@@ -30,6 +30,8 @@ if(APPLE)
     list(APPEND HITR_FORMATS AU)
 endif()
 
+juce_add_module(external/eco_skin) # Ecosysteme hub (look + disposition), copie de rushalaprod-cyber/ecosysteme
+
 juce_add_plugin(hitr
     COMPANY_NAME "hitr"
     BUNDLE_ID "com.hitr.hitr"
@@ -72,6 +74,7 @@ target_link_libraries(hitr
         hitrAssets
         juce::juce_audio_utils
         juce::juce_dsp
+        eco_skin
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -85,4 +88,4 @@ target_compile_definitions(hitrTest PRIVATE JucePlugin_Name="h.i.t.r" JucePlugin
 if(MSVC)
     target_compile_options(hitrTest PRIVATE /utf-8)
 endif()
-target_link_libraries(hitrTest PRIVATE hitrAssets juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+target_link_libraries(hitrTest PRIVATE hitrAssets juce::juce_audio_utils juce::juce_dsp eco_skin juce::juce_recommended_config_flags)

@@ -1,23 +1,33 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include <eco_skin/eco_skin.h>
 
 // Interface h.i.t.r 1.2 — base ravenn (header, panneaux à pastille, knobs néon,
 // presets, A/B/C/D, undo/redo), verre coloré selon la substance, profondeur.
 namespace hui
 {
+// Ecosysteme hub : police, taille et couleurs modifiables en direct
+inline juce::String fontFamily;   // vide = police systeme
+inline float fontScale = 1.f;
 inline juce::Font font (float h, bool bold = false, float kerning = 0.f)
 {
-    return juce::Font (juce::FontOptions (juce::jmax (6.f, h), bold ? juce::Font::bold : juce::Font::plain)
-                           .withKerningFactor (kerning));
+    const auto size = juce::jmax (6.f, h * fontScale);
+    const int style = bold ? juce::Font::bold : juce::Font::plain;
+    auto opts = fontFamily.isEmpty() ? juce::FontOptions (size, style) : juce::FontOptions (fontFamily, size, style);
+    return juce::Font (opts.withKerningFactor (kerning));
 }
-const juce::Colour bg     { 0xff030406 };
-const juce::Colour panel  { 0xff07090d };
-const juce::Colour edge   { 0xff1d2733 };
-const juce::Colour track  { 0xff121821 };
-const juce::Colour text   { 0xffe9eef3 };
-const juce::Colour dim    { 0xff738191 };
-const juce::Colour danger { 0xffff2a3d };
+#define HITR_COLOURS(X) \
+    X (bg,     0xff030406, "Fond",               "Fond") \
+    X (panel,  0xff07090d, "Panneaux",           "Fond") \
+    X (edge,   0xff1d2733, "Bords",              "Fond") \
+    X (track,  0xff121821, "Pistes des potards", "Fond") \
+    X (text,   0xffe9eef3, "Texte",              "Texte") \
+    X (dim,    0xff738191, "Texte secondaire",   "Texte") \
+    X (danger, 0xffff2a3d, "Alerte (overdose)",  "Accents")
+#define HITR_DECLARE_COLOUR(n, argb, label, group) inline juce::Colour n { (juce::uint32) argb };
+HITR_COLOURS (HITR_DECLARE_COLOUR)
+#undef HITR_DECLARE_COLOUR
 juce::String u (const char* s);
 void glowBlob (juce::Graphics& g, juce::Colour col, float x, float y, float rad);
 }
@@ -27,6 +37,7 @@ class HitrLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     HitrLookAndFeel();
+    void refreshColours(); // apres un changement de skin
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
                            float startAngle, float endAngle, juce::Slider&) override;
     void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
@@ -210,9 +221,11 @@ private:
     void drawPanel (juce::Graphics&, juce::Rectangle<int> r, const juce::String& title, juce::Colour c) const;
     void drawSection (juce::Graphics&, juce::Rectangle<int> r, const juce::String& title, juce::Colour c) const;
     void place (juce::Component& c, int page);
+    void setupSkin();
 
     HitrProcessor& proc;
     HitrLookAndFeel lnf;
+    eco::Skin skin { "hitr", "h.i.t.r", JucePlugin_VersionString }; // Ecosysteme hub : look + disposition
 
     // DOSAGE
     Knob dose, trip, mix, output, width, widthFreq;
