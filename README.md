@@ -10,7 +10,7 @@
 
 h.i.t.r fait partie de l'**Écosystème** : depuis l'appli hub, change ses couleurs de base, sa police et la
 taille du texte, et déplace, masque ou renomme chacun de ses contrôles, page par page. Les couleurs des
-substances restent gérées par h.i.t.r. Module copié dans `external/eco_skin` (spec 1).
+substances restent gérées par h.i.t.r. Module copié dans `modules/eco_skin` (spec 1).
 
 ## 50 substances
 
