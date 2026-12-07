@@ -17,7 +17,19 @@ HitrProcessor::HitrProcessor()
 }
 
 // LINK (repris de ravenn) : IN et CLIPPER bougent en sens inverse quand LINK est actif
-void HitrProcessor::timerCallback() { linkTick(); }
+void HitrProcessor::timerCallback() { linkTick(); latencyTick(); }
+
+// 2.0 (P0.2) : la latence annoncée ne change jamais depuis le fil audio. Le fil audio publie la
+// latence voulue (x8 + garde-fou, ou 0 en NO LATENCY) ; on l'annonce ici, sur le fil des messages.
+void HitrProcessor::latencyTick()
+{
+    const int want = latWanted.load();
+    if (getLatencySamples() != want)
+    {
+        setLatencySamples (want);
+        latencyShown.store (want);
+    }
+}
 
 void HitrProcessor::linkTick()
 {
@@ -231,13 +243,18 @@ void HitrProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (auto& e : toneEq) e.reset();
     ott.prepare (sr, 0.5);
 
-    for (int k = 0; k < 4; ++k)
+    for (int k = 0; k < 4; ++k) prepareChain (k);
+    // latence fixe : celle du x8, plus la place du garde-fou True Peak (1 ms + 16 éch., comme ravenn)
+    guardLat = (int) std::lround (0.001 * sr) + 16;
+    latTotal = chains[3].lat + guardLat;
+    for (auto& ch : chains)
     {
-        oversamplers[(size_t) k] = std::make_unique<juce::dsp::Oversampling<float>> (
-            2, (size_t) k, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
-        oversamplers[(size_t) k]->initProcessing ((size_t) maxBlock);
+        int size = 1;
+        while (size < latTotal + maxBlock + 1) size <<= 1;
+        for (auto& r : ch.ring) r.assign ((size_t) size, 0.0f);
+        ch.ringMask = size - 1;
     }
-    currentOs = -1;
+    wNext.assign ((size_t) maxBlock, 0.0f);
 
     for (auto* s : { &mixSmooth, &widthSmooth, &grainSmooth, &outSmooth, &inSmooth })
         s->reset (sr, 0.05);
@@ -246,33 +263,85 @@ void HitrProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     bypassMix.setCurrentAndTargetValue (apvts.getRawParameterValue ("sobriety")->load() > 0.5f ? 1.0f : 0.0f);
 
     dryBuf.setSize (2, maxBlock);
-    latL.assign (8192, 0.0f);
-    latR.assign (8192, 0.0f);
+    {
+        int size = 1;
+        while (size < latTotal + maxBlock + 1) size <<= 1;
+        latL.assign ((size_t) size, 0.0f);
+        latR.assign ((size_t) size, 0.0f);
+    }
     latW = 0;
+
+    const bool noLat = apvts.getRawParameterValue ("noLatency")->load() > 0.5f;
+    pathCur = noLat ? 4 : juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("os")->load());
+    pathNext = -1;
     resetDsp();
-    updateOversampling();
+    latWanted.store (delayOf (pathCur));
+    latencyShown.store (delayOf (pathCur));
+    setLatencySamples (delayOf (pathCur));   // prepareToPlay : l'hôte s'attend à ce qu'on l'annonce ici
 }
 
-void HitrProcessor::updateOversampling()
+void HitrProcessor::prepareChain (int k)
 {
-    const bool noLat = apvts.getRawParameterValue ("noLatency")->load() > 0.5f;
-    const int osIdx = noLat ? 0 : juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("os")->load());
-    if (osIdx == currentOs) return;
-    currentOs = osIdx;
-    oversamplers[(size_t) osIdx]->reset();
-    osRate = sr * (double) (1 << osIdx);
-    thermal.prepare (osRate);
-    fattener.prepare (osRate);
+    auto& ch = chains[(size_t) k];
+    ch.os = std::make_unique<juce::dsp::Oversampling<float>> (
+        2, (size_t) k, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+    ch.os->initProcessing ((size_t) maxBlock);
+    ch.lat = (int) std::lround (ch.os->getLatencyInSamples());
+    ch.rate = sr * (double) (1 << k);
+    ch.thermal.prepare (ch.rate);
+    ch.fattener.prepare (ch.rate);
     for (int c = 0; c < 2; ++c)
     {
-        bodyPeak[c].reset(); bodyPeak[c].peak (osRate, 60.0, 0.6, 3.6);
-        clipF[c].reset(); clipF[c].lastFs = -1;
-        dc1[c].reset(); dc1[c].set (osRate, 8.0);
-        dc2[c].reset(); dc2[c].set (osRate, 8.0);
+        ch.bodyPeak[c].reset(); ch.bodyPeak[c].peak (ch.rate, 60.0, 0.6, 3.6);
+        ch.clipF[c].reset(); ch.clipF[c].lastFs = -1;
+        ch.dc1[c].reset(); ch.dc1[c].set (ch.rate, 8.0);
+        ch.dc2[c].reset(); ch.dc2[c].set (ch.rate, 8.0);
     }
-    latency = (int) std::lround (oversamplers[(size_t) osIdx]->getLatencyInSamples());
-    latencyShown.store (latency);
-    setLatencySamples (latency);
+    ch.buf.setSize (2, maxBlock);
+}
+
+// remet une chaîne à zéro (sans allocation). copySlowFrom >= 0 : reprend les enveloppes lentes
+// (rattrapage de niveau, détecteurs) d'une autre chaîne, pour que la nouvelle soit au bon niveau
+// dès le fondu au lieu de remonter en ~200 ms.
+void HitrProcessor::resetChain (int k, int copySlowFrom)
+{
+    auto& ch = chains[(size_t) k];
+    ch.os->reset();
+    ch.thermal.reset();
+    ch.fattener.reset();
+    for (int c = 0; c < 2; ++c)
+    {
+        ch.bodyPeak[c].reset(); ch.clipF[c].hp.reset(); ch.clipF[c].lp.reset();
+        ch.dc1[c].reset(); ch.dc2[c].reset();
+    }
+    ch.rClip = ch.rBody = ch.rHeat = ch.rFat = gdsp::Ramp {};
+    for (auto& r : ch.ring) std::fill (r.begin(), r.end(), 0.0f);
+    ch.ringW = 0;
+    ch.gr = ch.mod = 0.0f;
+    if (copySlowFrom >= 0 && copySlowFrom != k)
+    {
+        const auto& o = chains[(size_t) copySlowFrom];
+        ch.thermal.match = o.thermal.match;
+        ch.thermal.e2 = o.thermal.e2;
+        ch.thermal.dryPk = o.thermal.dryPk;
+        ch.thermal.limG = o.thermal.limG;
+        ch.fattener.match = o.fattener.match;
+        ch.fattener.env = o.fattener.env;
+    }
+}
+
+void HitrProcessor::startTransition (int target)
+{
+    const int cn = chainOf (target), cc = chainOf (pathCur);
+    // pré-chauffe : le temps que la nouvelle chaîne (filtres de suréchantillonnage, retard, filtres
+    // anti-continu) sorte un signal complet. Même chaîne (x1 <-> NO LATENCY) : fondu direct.
+    const bool fresh = (pathNext < 0 || chainOf (pathNext) != cn) && cn != cc;
+    if (fresh) resetChain (cn, cc);
+    if (cn != cc) preroll = latTotal + chains[(size_t) cn].lat * 2 + (int) std::lround (0.05 * sr);
+    else preroll = 0;
+    pathNext = target;
+    xfPos = 0;
+    xfLen = juce::jmax (1, (int) std::lround ((target == 4 || pathCur == 4 ? 0.03 : 0.02) * sr));
 }
 
 void HitrProcessor::resetDsp()
@@ -289,8 +358,11 @@ void HitrProcessor::resetDsp()
     reverb.clear();
     granular.clear();
     ott.reset();
-    thermal.reset();
-    fattener.reset();
+    for (int k = 0; k < 4; ++k)
+        if (chains[(size_t) k].os != nullptr) resetChain (k, -1);
+    pathNext = -1; preroll = 0; xfPos = 0;
+    std::fill (latL.begin(), latL.end(), 0.0f);
+    std::fill (latR.begin(), latR.end(), 0.0f);
     compEnv = 0.0f; finalLimGain = 1.0f;
     agcIn = agcWet = 0.0f; agcGain = 1.0f;
     agIn = agOut = 0; autoG = 1.0;
@@ -305,6 +377,126 @@ static inline void advance (float& ph, float hz, float sr) { ph += hz / sr; ph -
 static inline float capDepthMs (float depthMs, float rateHz, float maxDev = 0.004f)
 {
     return juce::jmin (depthMs, maxDev / (twoPi * juce::jmax (0.01f, rateHz)) * 1000.0f);
+}
+
+struct HitrProcessor::StageParams
+{
+    double heatP = 0, tMove = 0, tMix = 1, thermTone = 0.5, fatAmt = 0, fatColor = 0.5, clipGain = 1, softK = 1, body = 0;
+    double cLo[4] {}, cHi[4] {};
+    int thType = 0, clipShape = 0, clipBand = 0;
+    bool clipMS = false;
+};
+
+// une chaîne suréchantillonnée : copie l'entrée, la traite, écrit le résultat dans son retard
+void HitrProcessor::runChain (int k, const float* L, const float* R, int n, const StageParams& sp, double phase0, double thermHz)
+{
+    auto& ch = chains[(size_t) k];
+    float* bl = ch.buf.getWritePointer (0);
+    float* br = ch.buf.getWritePointer (1);
+    std::copy (L, L + n, bl);
+    std::copy (R, R + n, br);
+    float* chans[2] = { bl, br };
+    juce::dsp::AudioBlock<float> block (chans, 2, (size_t) n);
+    auto up = ch.os->processSamplesUp (block);
+    const int un = (int) up.getNumSamples();
+    float* uL = up.getChannelPointer (0);
+    float* uR = up.getChannelPointer (1);
+
+    ch.thermal.setTone (sp.thermTone);
+    ch.fattener.set (sp.fatAmt, sp.fatColor);
+    for (auto& f : ch.clipF) f.set (ch.rate, sp.cLo[sp.clipBand], sp.cHi[sp.clipBand]);
+    ch.rClip.set (sp.clipGain, un); ch.rBody.set (sp.body, un);
+    ch.rHeat.set (sp.heatP, un); ch.rFat.set (sp.fatAmt, un);
+    const int clipShape = sp.clipShape, clipBand = sp.clipBand, thType = sp.thType;
+    const bool clipMS = sp.clipMS;
+    const double softK = sp.softK, tMove = sp.tMove, tMix = sp.tMix;
+
+    auto clipFn = [&] (double v)
+    {
+        switch (clipShape)
+        {
+            case 1:  return gdsp::shape::soft (v, softK);
+            case 2:  return gdsp::shape::analog (v);
+            default: return gdsp::shape::hard (v);
+        }
+    };
+
+    const double tInc = thermHz / ch.rate;
+    double ph = phase0;
+    double grPre = 0, grPost = 0;
+    double modShow = 0;
+    for (int i = 0; i < un; ++i)
+    {
+        double x[2] = { uL[i], uR[i] };
+        const double h = ch.rHeat.next(), fa = ch.rFat.next(), cg = ch.rClip.next(), bo = ch.rBody.next();
+
+        {
+            // toujours traités (même à 0) : leur rattrapage de niveau est prêt avant qu'on les monte
+            const double lf = std::sin (twoPi * ph);
+            ch.thermal.process (x, 2, h, thType, tMove, lf, tMix);
+            if (h > 0.0005) modShow = lf * tMove;
+        }
+        ph += tInc; ph -= std::floor (ph);
+
+        ch.fattener.process (x, 2, fa);
+
+        if (bo > 0.0005)
+        {
+            for (int c = 0; c < 2; ++c) x[c] += bo * (ch.bodyPeak[c].process (x[c]) - x[c]);
+            const double M = 0.5 * (x[0] + x[1]), S = 0.5 * (x[0] - x[1]) * (1.0 + 0.122 * bo);
+            x[0] = M + S; x[1] = M - S;
+        }
+
+        if (clipMS && clipBand == 0)
+        {
+            const double l = ch.dc1[0].process (x[0]) * cg, r = ch.dc1[1].process (x[1]) * cg;
+            grPre = std::max (grPre, std::max (std::abs (l), std::abs (r)));
+            const double M = clipFn (0.5 * (l + r)), S = clipFn (0.5 * (l - r));
+            x[0] = M + S; x[1] = M - S;
+            for (int c = 0; c < 2; ++c)
+            {
+                if (clipShape == 2) x[c] = ch.dc2[c].process (x[c]);
+                grPost = std::max (grPost, std::abs (x[c]));
+            }
+        }
+        else
+        {
+            for (int c = 0; c < 2; ++c)
+            {
+                double v = ch.dc1[c].process (x[c]);
+                if (clipBand == 0)
+                {
+                    v *= cg;
+                    grPre = std::max (grPre, std::abs (v));
+                    v = clipFn (v);
+                    grPost = std::max (grPost, std::abs (v));
+                }
+                else
+                {
+                    const double b = ch.clipF[c].process (v);
+                    const double bd = b * cg, cb = clipFn (bd);
+                    grPre = std::max (grPre, std::abs (bd));
+                    grPost = std::max (grPost, std::abs (cb));
+                    v += cb / cg - b;
+                }
+                if (clipShape == 2) v = ch.dc2[c].process (v);
+                x[c] = v;
+            }
+        }
+        uL[i] = (float) x[0]; uR[i] = (float) x[1];
+    }
+    ch.rHeat.finish(); ch.rFat.finish(); ch.rClip.finish(); ch.rBody.finish();
+    ch.os->processSamplesDown (block);
+
+    for (int s = 0; s < n; ++s)
+    {
+        const int w = (ch.ringW + s) & ch.ringMask;
+        ch.ring[0][(size_t) w] = bl[s];
+        ch.ring[1][(size_t) w] = br[s];
+    }
+    const float gr = grPre > 1.0e-6 ? (float) juce::Decibels::gainToDecibels (grPost / grPre) : 0.0f;
+    ch.gr = juce::jmin (0.0f, gr);
+    ch.mod = (float) modShow;
 }
 
 void HitrProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -329,8 +521,6 @@ void HitrProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     bpm = juce::jlimit (30.0, 300.0, bpm);
     hostBpm.store ((float) bpm);
-
-    updateOversampling();
 
     float* L = buffer.getWritePointer (0);
     float* R = numOut > 1 ? buffer.getWritePointer (1) : nullptr;
@@ -721,111 +911,76 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
     }
 
     //==========================================================================
-    // 3) THERMAL -> FATTENER -> BODY -> CLIPPER, suréchantillonnés (NO LATENCY = x1)
+    // 3) THERMAL -> FATTENER -> BODY -> CLIPPER, suréchantillonnés (2.0 : latence fixe, voir OsChain)
+    int dA = 0, dB = 0;
+    bool switchDone = false;
     {
-        float* chans[2] = { L, R };
-        juce::dsp::AudioBlock<float> block (chans, 2, (size_t) n);
-        auto& os = *oversamplers[(size_t) currentOs];
-        auto up = os.processSamplesUp (block);
-        const int un = (int) up.getNumSamples();
-        float* uL = up.getChannelPointer (0);
-        float* uR = up.getChannelPointer (1);
-
-        const double heatP = juce::jlimit (0.0f, 1.0f, P ("heat") + (overdose ? 0.35f : 0.0f));
-        const int thType = juce::jlimit (0, 5, (int) P ("thermType"));
-        const double tMove = P ("thermMove"), tMix = P ("thermMix");
-        thermal.setTone (P ("thermTone"));
-        const double fatAmt = P ("fatten");
-        fattener.set (fatAmt, P ("fatColor"));
-        const double clipGain = juce::Decibels::decibelsToGain ((double) P ("clip"));
-        const int clipShape = (int) P ("clipShape"), clipBand = (int) P ("clipBand");
-        const bool clipMS = P ("clipMS") > 0.5f;
-        const double softK = 1.0 - 0.9 * P ("clipKnee");
+        StageParams sp;
+        sp.heatP = juce::jlimit (0.0f, 1.0f, P ("heat") + (overdose ? 0.35f : 0.0f));
+        sp.thType = juce::jlimit (0, 5, (int) P ("thermType"));
+        sp.tMove = P ("thermMove"); sp.tMix = P ("thermMix"); sp.thermTone = P ("thermTone");
+        sp.fatAmt = P ("fatten"); sp.fatColor = P ("fatColor");
+        sp.clipGain = juce::Decibels::decibelsToGain ((double) P ("clip"));
+        sp.clipShape = (int) P ("clipShape"); sp.clipBand = (int) P ("clipBand");
+        sp.clipMS = P ("clipMS") > 0.5f;
+        sp.softK = 1.0 - 0.9 * P ("clipKnee");
         const double xl = P ("clipXLo"), xh = juce::jmax ((double) P ("clipXHi"), xl * 1.5);
-        const double cLo[4] = { 0.0, 0.0, xl, xh }, cHi[4] = { 0.0, xl, xh, 0.0 };
-        for (auto& f : clipF) f.set (osRate, cLo[clipBand], cHi[clipBand]);
-        rClip.set (clipGain, un); rBody.set (P ("body") > 0.5f ? 1.0 : 0.0, un);
-        rHeat.set (heatP, un); rFat.set (fatAmt, un);
+        sp.cLo[0] = 0.0; sp.cLo[1] = 0.0; sp.cLo[2] = xl;  sp.cLo[3] = xh;
+        sp.cHi[0] = 0.0; sp.cHi[1] = xl;  sp.cHi[2] = xh;  sp.cHi[3] = 0.0;
+        sp.body = P ("body") > 0.5f ? 1.0 : 0.0;
 
-        auto clipFn = [&] (double v)
+        // chemin voulu ; une transition en cours va au bout de son fondu avant d'en lancer une autre
+        const bool noLat = P ("noLatency") > 0.5f;
+        const int target = noLat ? 4 : juce::jlimit (0, 3, (int) P ("os"));
+        if (pathNext < 0) { if (target != pathCur) startTransition (target); }
+        else if (preroll > 0 && target != pathNext)
         {
-            switch (clipShape)
-            {
-                case 1:  return gdsp::shape::soft (v, softK);
-                case 2:  return gdsp::shape::analog (v);
-                default: return gdsp::shape::hard (v);
-            }
-        };
-
-        const double tInc = (double) thermHz / osRate;
-        double grPre = 0, grPost = 0;
-        double modShow = 0;
-        for (int i = 0; i < un; ++i)
-        {
-            double x[2] = { uL[i], uR[i] };
-            const double h = rHeat.next(), fa = rFat.next(), cg = rClip.next(), bo = rBody.next();
-
-            {
-                // toujours traités (même à 0) : leur rattrapage de niveau est prêt avant qu'on les monte
-                const double lf = std::sin (twoPi * thermPh);
-                thermal.process (x, 2, h, thType, tMove, lf, tMix);
-                if (h > 0.0005) modShow = lf * tMove;
-            }
-            thermPh += (float) tInc; thermPh -= std::floor (thermPh);
-
-            fattener.process (x, 2, fa);
-
-            if (bo > 0.0005)
-            {
-                for (int c = 0; c < 2; ++c) x[c] += bo * (bodyPeak[c].process (x[c]) - x[c]);
-                const double M = 0.5 * (x[0] + x[1]), S = 0.5 * (x[0] - x[1]) * (1.0 + 0.122 * bo);
-                x[0] = M + S; x[1] = M - S;
-            }
-
-            if (clipMS && clipBand == 0)
-            {
-                const double l = dc1[0].process (x[0]) * cg, r = dc1[1].process (x[1]) * cg;
-                grPre = std::max (grPre, std::max (std::abs (l), std::abs (r)));
-                const double M = clipFn (0.5 * (l + r)), S = clipFn (0.5 * (l - r));
-                x[0] = M + S; x[1] = M - S;
-                for (int c = 0; c < 2; ++c)
-                {
-                    if (clipShape == 2) x[c] = dc2[c].process (x[c]);
-                    grPost = std::max (grPost, std::abs (x[c]));
-                }
-            }
-            else
-            {
-                for (int c = 0; c < 2; ++c)
-                {
-                    double v = dc1[c].process (x[c]);
-                    if (clipBand == 0)
-                    {
-                        v *= cg;
-                        grPre = std::max (grPre, std::abs (v));
-                        v = clipFn (v);
-                        grPost = std::max (grPost, std::abs (v));
-                    }
-                    else
-                    {
-                        const double b = clipF[c].process (v);
-                        const double bd = b * cg, cb = clipFn (bd);
-                        grPre = std::max (grPre, std::abs (bd));
-                        grPost = std::max (grPost, std::abs (cb));
-                        v += cb / cg - b;
-                    }
-                    if (clipShape == 2) v = dc2[c].process (v);
-                    x[c] = v;
-                }
-            }
-            uL[i] = (float) x[0]; uR[i] = (float) x[1];
+            if (target == pathCur) pathNext = -1;   // retour avant le fondu : rien n'a été entendu
+            else startTransition (target);
         }
-        rHeat.finish(); rFat.finish(); rClip.finish(); rBody.finish();
-        os.processSamplesDown (block);
+        latWanted.store (delayOf (target));   // annoncée à l'hôte par le minuteur, jamais d'ici
 
-        const float gr = grPre > 1.0e-6 ? (float) juce::Decibels::gainToDecibels (grPost / grPre) : 0.0f;
-        clipGrDb.store (juce::jmin (0.0f, gr));
-        thermalMod.store ((float) modShow);
+        const int cA = chainOf (pathCur);
+        const int cB = pathNext >= 0 ? chainOf (pathNext) : -1;
+        const double ph0 = thermPh;
+        runChain (cA, L, R, n, sp, ph0, thermHz);
+        if (cB >= 0 && cB != cA) runChain (cB, L, R, n, sp, ph0, thermHz);
+
+        auto& A = chains[(size_t) cA];
+        const int padA = padOf (pathCur);
+        const int padB = pathNext >= 0 ? padOf (pathNext) : padA;
+        dA = delayOf (pathCur);
+        dB = pathNext >= 0 ? delayOf (pathNext) : dA;
+        float wt = 0.0f;
+        for (int s = 0; s < n; ++s)
+        {
+            const int ia = (A.ringW + s - padA) & A.ringMask;
+            float o0 = A.ring[0][(size_t) ia], o1 = A.ring[1][(size_t) ia];
+            wt = 0.0f;
+            if (pathNext >= 0)
+            {
+                if (preroll > 0) --preroll;
+                else { if (xfPos < xfLen) ++xfPos; wt = (float) xfPos / (float) xfLen; }
+            }
+            wNext[(size_t) s] = wt;
+            if (wt > 0.0f)
+            {
+                const auto& B = chains[(size_t) cB];
+                const int ib = (B.ringW + s - padB) & B.ringMask;
+                o0 += wt * (B.ring[0][(size_t) ib] - o0);
+                o1 += wt * (B.ring[1][(size_t) ib] - o1);
+            }
+            L[s] = o0; R[s] = o1;
+        }
+        A.ringW = (A.ringW + n) & A.ringMask;
+        if (cB >= 0 && cB != cA) { auto& B = chains[(size_t) cB]; B.ringW = (B.ringW + n) & B.ringMask; }
+        switchDone = pathNext >= 0 && preroll == 0 && xfPos >= xfLen;
+
+        const auto& M = (cB >= 0 && wt >= 0.5f) ? chains[(size_t) cB] : A;
+        clipGrDb.store (M.gr);
+        thermalMod.store (M.mod);
+        const double ph = (double) thermPh + (double) n * (double) thermHz / sr;
+        thermPh = (float) (ph - std::floor (ph));
     }
 
     //==========================================================================
@@ -833,7 +988,7 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
     {
         const bool autoGain = P ("autoGain") > 0.5f;
         const double ag = 1.0 - std::exp (-1.0 / (1.2 * sr));
-        const int latSize = (int) latL.size();
+        const int latSize = (int) latL.size(), latMask = latSize - 1;
         double sumSq = 0.0;
         for (int s = 0; s < n; ++s)
         {
@@ -855,13 +1010,16 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
             else finalLimGain += (1.0f - finalLimGain) * (1.0f / (0.08f * (float) sr));
             o[0] *= finalLimGain; o[1] *= finalLimGain;
 
-            // signal sec retardé de la latence du suréchantillonnage
+            // signal sec retardé de la latence annoncée (pendant un changement de mode : même fondu que le traité)
             latL[(size_t) latW] = dL; latR[(size_t) latW] = dR;
-            const int rd = (latW - latency + latSize) % latSize;
-            latW = (latW + 1) % latSize;
+            const int ra = (latW - dA + latSize) & latMask, rb = (latW - dB + latSize) & latMask;
+            latW = (latW + 1) & latMask;
+            const float wn = wNext[(size_t) s];
+            const float sL = latL[(size_t) ra] + wn * (latL[(size_t) rb] - latL[(size_t) ra]);
+            const float sR = latR[(size_t) ra] + wn * (latR[(size_t) rb] - latR[(size_t) ra]);
             const float b = bypassMix.getNextValue();
-            o[0] = o[0] * (1.0f - b) + latL[(size_t) rd] * b;
-            o[1] = o[1] * (1.0f - b) + latR[(size_t) rd] * b;
+            o[0] = o[0] * (1.0f - b) + sL * b;
+            o[1] = o[1] * (1.0f - b) + sR * b;
 
             L[s] = juce::jlimit (-1.0f, 1.0f, o[0]);
             R[s] = juce::jlimit (-1.0f, 1.0f, o[1]);
@@ -871,6 +1029,7 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
         const float rms = (float) std::sqrt (sumSq / (double) n);
         outputLevel.store (juce::jmax (rms, outputLevel.load() * 0.85f));
     }
+    if (switchDone) { pathCur = pathNext; pathNext = -1; }
 }
 
 //==============================================================================
