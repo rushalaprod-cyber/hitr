@@ -67,6 +67,38 @@ struct Biquad
     }
 };
 
+//==============================================================================
+// 2.0 (P0.1) : shelf grave / aigu des substances, SANS allocation (avant : objets
+// juce::dsp::IIR::Coefficients créés à chaque bloc pendant les transitions).
+// Mêmes formules que makeLowShelf / makeHighShelf de JUCE (RBJ), calculées en double.
+// L'appelant passe le gain déjà lissé (valeur de substance interpolée à l'échantillon)
+// toutes les 16 échantillons : les coefficients avancent par petits pas, sans saut.
+struct Shelf
+{
+    Biquad ch[2];
+    double fs = 48000.0, freq = 1000.0, q = 0.7, gainDb = 0.0;
+    bool low = true;
+
+    void prepare (double sampleRate, double f, double quality, bool isLow) noexcept
+    {
+        fs = sampleRate; freq = f; q = quality; low = isLow;
+        gainDb = 1.0e9;   // force le calcul
+        setGainDb (0.0);
+        reset();
+    }
+    void reset() noexcept { ch[0].reset(); ch[1].reset(); }
+    void setGainDb (double g) noexcept
+    {
+        if (std::abs (g - gainDb) < 1.0e-4) return;
+        gainDb = g;
+        if (low) ch[0].lowShelf (fs, freq, q, g);
+        else     ch[0].highShelf (fs, freq, q, g);
+        ch[1].b0 = ch[0].b0; ch[1].b1 = ch[0].b1; ch[1].b2 = ch[0].b2;
+        ch[1].a1 = ch[0].a1; ch[1].a2 = ch[0].a2;
+    }
+    inline double process (int c, double x) noexcept { return ch[c].process (x); }
+};
+
 // Linkwitz-Riley 24 dB/oct
 struct LR4
 {

@@ -88,8 +88,7 @@ private:
     hitr::AllpassPhaser phaser[2];
     hitr::AdaaTanh drive[2];
     juce::dsp::StateVariableTPTFilter<float> lowpass, highpass, sideSplit;
-    juce::dsp::IIR::Filter<float> lowShelf[2], highShelf[2];
-    float lastBass = -100.0f, lastAir = -100.0f;
+    gdsp::Shelf bassShelf, airShelf;   // 2.0 (P0.1) : sans allocation, coefficients lissés
     hitr::FdnReverb reverb;
     hitr::Granulizer granular;
     hitr::Stutter stutter;

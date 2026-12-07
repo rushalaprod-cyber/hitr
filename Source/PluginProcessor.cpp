@@ -221,7 +221,8 @@ void HitrProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     lowpass.setResonance (0.85f);
     highpass.setResonance (0.707f);
     sideSplit.setResonance (0.707f);
-    lastBass = lastAir = -100.0f;
+    bassShelf.prepare (sr, 160.0, 0.7, true);
+    airShelf.prepare (sr, 7000.0, 0.7, false);
 
     reverb.prepare (sr);
     granular.prepare (sr);
@@ -281,10 +282,10 @@ void HitrProcessor::resetDsp()
         pitch[c].clear(); shimmerShift[c].clear();
         wowDl[c].clear(); chorusDl[c].clear(); flangeDl[c].clear(); echoDl[c].clear();
         phaser[c].clear(); drive[c].reset();
-        lowShelf[c].reset(); highShelf[c].reset();
         echoLp[c] = lastVerb[c] = crushHold[c] = dcX[c] = dcY[c] = 0.0f;
     }
     lowpass.reset(); highpass.reset(); sideSplit.reset();
+    bassShelf.reset(); airShelf.reset();
     reverb.clear();
     granular.clear();
     ott.reset();
@@ -423,18 +424,6 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
     firstBlock = false;
     auto V = [this] (int i) { return live[(size_t) i]; };
 
-    if (std::abs (cur[BASS] - lastBass) > 0.05f)
-    {
-        lastBass = cur[BASS];
-        auto co = juce::dsp::IIR::Coefficients<float>::makeLowShelf (sr, 160.0f, 0.7f, juce::Decibels::decibelsToGain (lastBass));
-        lowShelf[0].coefficients = co; lowShelf[1].coefficients = co;
-    }
-    if (std::abs (cur[AIR] - lastAir) > 0.05f)
-    {
-        lastAir = cur[AIR];
-        auto co = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, 7000.0f, 0.7f, juce::Decibels::decibelsToGain (lastAir));
-        highShelf[0].coefficients = co; highShelf[1].coefficients = co;
-    }
     reverb.setParams (cur[VERB_SIZE], cur[VERB_DAMP]);
     highpass.setCutoffFrequency (juce::jmin (20.0f * std::pow (50.0f, cur[HP]), fs * 0.45f));
     sideSplit.setCutoffFrequency (juce::jlimit (20.0f, 1000.0f, widthFreq));
@@ -514,6 +503,9 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
             const float pf = 250.0f * std::pow (2.0f, 3.5f * (0.5f + 0.5f * lfo (phaserPh)));
             const float t = std::tan (pi * juce::jmin (pf, fs * 0.45f) / fs);
             phaserCoef = (1.0f - t) / (1.0f + t);
+            // shelfs grave / aigu de la substance (P0.1 : plus d'allocation, gain suivi en douceur)
+            bassShelf.setGainDb (V (BASS));
+            airShelf.setGainDb (V (AIR));
         }
 
         const float semis = transpose ? V (PITCH) + chaos * 0.5f * w1 : 0.0f;
@@ -583,8 +575,8 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
             }
             v = highpass.processSample (c, v);
             v = lowpass.processSample (c, v);
-            v = lowShelf[c].processSample (v);
-            v = highShelf[c].processSample (v);
+            v = (float) bassShelf.process (c, v);
+            v = (float) airShelf.process (c, v);
             x[c] = v;
         }
 
