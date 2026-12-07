@@ -157,6 +157,100 @@ int main (int argc, char** argv)
         }
         return 0;
     }
+    // --p02render <dossier> : 2.0 (P0.2) rendus déterministes du master (THERMAL FUZZ, FATTEN, CLIP +6 SOFT, BODY)
+    // dans chaque mode, et un rendu avec changements de mode pendant la lecture. Uniquement setP / processBlock :
+    // compile aussi avec l'ancienne version (-DHITR_OLD) pour comparer avant / après.
+    if (argc > 2 && juce::String (argv[1]) == "--p02render")
+    {
+        juce::File dir (juce::String::fromUTF8 (argv[2]));
+        dir.createDirectory();
+        auto master = [] (HitrProcessor& p)
+        {
+            setP (p, "mode", 42.f); setP (p, "dose", 0.f); setP (p, "grain", 0.f);
+            setP (p, "heat", 0.6f); setP (p, "thermType", 1.f); setP (p, "fatten", 0.5f);
+            setP (p, "clip", 6.f); setP (p, "clipShape", 1.f); setP (p, "body", 1.f);
+        };
+        auto write = [&] (const juce::AudioBuffer<float>& all, const juce::String& name)
+        {
+            auto f = dir.getChildFile (name);
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 32, {}, 0));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        };
+        const char* names[5] = { "master_x1.wav", "master_x2.wav", "master_x4.wav", "master_x8.wav", "master_nolatency.wav" };
+        for (int path = 0; path < 5; ++path)
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            master (p);
+            if (path == 4) setP (p, "noLatency", 1.f); else setP (p, "os", (float) path);
+            p.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> all (2, (int) sr * seconds), buf (2, block);
+            juce::MidiBuffer midi;
+            double ph = 0.0, phB = 0.0;
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                fillMelody (buf, pos, ph, phB);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            write (all, names[path]);
+        }
+        // changements_de_mode.wav : 12 s ; x1 x2 x4 x8 x4 x2 x1 (une seconde chacun), x1 jusqu'à 8 s,
+        // NO LATENCY de 8 à 10 s, puis x1
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            master (p);
+            setP (p, "os", 0.f);
+            p.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> all (2, (int) sr * 12), buf (2, block);
+            juce::MidiBuffer midi;
+            double ph = 0.0, phB = 0.0;
+            const int seq[7] = { 0, 1, 2, 3, 2, 1, 0 };
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                const int sec = pos / (int) sr;
+                if (sec < 7) { setP (p, "noLatency", 0.f); setP (p, "os", (float) seq[sec]); }
+                else if (sec >= 8 && sec < 10) setP (p, "noLatency", 1.f);
+                else setP (p, "noLatency", 0.f);
+                fillMelody (buf, pos, ph, phB);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            write (all, "changements_de_mode.wav");
+        }
+        // changements_de_mode_sinus.wav : même séquence, master neutre et sinus pur 220 Hz à -12 dBFS
+        // (tout clic ou trou devient visible une fois le sinus retiré)
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            setP (p, "mode", 42.f); setP (p, "dose", 0.f); setP (p, "grain", 0.f);
+            setP (p, "os", 0.f);
+            p.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> all (2, (int) sr * 12), buf (2, block);
+            juce::MidiBuffer midi;
+            const int seq[7] = { 0, 1, 2, 3, 2, 1, 0 };
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                const int sec = pos / (int) sr;
+                if (sec < 7) { setP (p, "noLatency", 0.f); setP (p, "os", (float) seq[sec]); }
+                else if (sec >= 8 && sec < 10) setP (p, "noLatency", 1.f);
+                else setP (p, "noLatency", 0.f);
+                for (int i = 0; i < block; ++i)
+                {
+                    const float v = 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (pos + i) / sr);
+                    buf.setSample (0, i, v); buf.setSample (1, i, v);
+                }
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            write (all, "changements_de_mode_sinus.wav");
+        }
+        return 0;
+    }
+
     int failures = 0;
     const char* titles[] = { "== Réglages par défaut (BPM)",
                              "== Extrêmes : MS, FREEZE, GRAIN 100%, WIDTH 200%, GAMME LIBRE",
@@ -510,6 +604,8 @@ int main (int argc, char** argv)
                                                                                                          setP (p, "blend2", (float) ((b / 10) % 11) / 10.f); } } },
             { "DOSE et OVERDOSE",                   [] (HitrProcessor& p, int b) { setP (p, "dose", (float) (b % 40) / 40.f); if (b % 30 == 0) setP (p, "overdose", (float) ((b / 30) % 2)); } },
             { "TONE LOW / AIR",                     [] (HitrProcessor& p, int b) { setP (p, "toneLow", -6.f + (float) (b % 25) * 0.5f); setP (p, "toneAir", 6.f - (float) (b % 25) * 0.5f); } },
+            { "x1/x2/x4/x8 et NO LATENCY (P0.2)",   [] (HitrProcessor& p, int b) { if (b % 9 == 0) setP (p, "os", (float) ((b / 9) % 4));
+                                                                                     if (b % 41 == 0) setP (p, "noLatency", (float) ((b / 41) % 2)); } },
         };
         for (const double rate : { 44100.0, 48000.0, 96000.0 })
             for (auto& sc : scenes)
@@ -540,6 +636,213 @@ int main (int argc, char** argv)
             }
     }
 
+
+#ifndef HITR_OLD
+    // 2.0 (P0.2) : latence fixe. x1 / x2 / x4 / x8 annoncent la même latence (x8 + garde-fou),
+    // seul NO LATENCY l'annule ; latence mesurée = latence annoncée ; modes alignés à l'échantillon ;
+    // changements de mode pendant la lecture sans clic ni échantillon perdu ; aucune annonce depuis l'audio.
+    {
+        std::printf ("\n");
+        const char* pathName[5] = { "x1", "x2", "x4", "x8", "NO LATENCY" };
+        auto setPath = [] (HitrProcessor& p, int path)
+        {
+            if (path == 4) setP (p, "noLatency", 1.f);
+            else { setP (p, "noLatency", 0.f); setP (p, "os", (float) path); }
+        };
+        auto neutral = [] (HitrProcessor& p)   // CBD à dose 0 : on n'entend que le master
+        { setP (p, "mode", 42.f); setP (p, "dose", 0.f); setP (p, "grain", 0.f); setP (p, "autoGain", 0.f); };   // AUTO GAIN : gain lent, hors sujet ici
+
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+        {
+            // bruit blanc -18 dBFS, 1,5 s, identique pour tous les modes
+            const int len = (int) (rate * 1.5);
+            std::vector<float> noise ((size_t) len);
+            juce::Random rnd (7);
+            for (auto& v : noise) v = (rnd.nextFloat() * 2.f - 1.f) * 0.125f;
+            std::vector<float> outs[5];
+            int fixedLat = 0, bestNoLat = 0;
+            for (const int path : { 4, 0, 1, 2, 3 })   // NO LATENCY d'abord : sert de référence
+            {
+                HitrProcessor p;
+                p.setPlayConfigDetails (2, 2, rate, block);
+                neutral (p); setPath (p, path);
+                p.prepareToPlay (rate, block);
+                p.latencyTick();
+                fixedLat = p.getFixedLatency();
+                const int reported = p.getLatencySamples();
+                const int expected = path == 4 ? 0 : fixedLat;
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer midi;
+                auto& out = outs[path];
+                for (int pos = 0; pos < len; pos += block)
+                {
+                    const int m = juce::jmin (block, len - pos);
+                    buf.setSize (2, m, false, false, true);
+                    for (int i = 0; i < m; ++i) { buf.setSample (0, i, noise[(size_t) (pos + i)]); buf.setSample (1, i, noise[(size_t) (pos + i)]); }
+                    p.processBlock (buf, midi);
+                    for (int i = 0; i < m; ++i) out.push_back (buf.getSample (0, i));
+                }
+                // latence mesurée : pic d'intercorrélation entrée / sortie (lag 0..2000)
+                int best = 0; double bestC = -1;
+                const int from = (int) (rate * 0.3), to = len - 2100;
+                for (int lag = 0; lag <= 2000; ++lag)
+                {
+                    double c = 0;
+                    for (int i = from; i < to; i += 2) c += (double) noise[(size_t) i] * out[(size_t) (i + lag)];
+                    if (c > bestC) { bestC = c; best = lag; }
+                }
+                // le chemin des substances a son propre petit retard de groupe (filtres), identique dans tous
+                // les modes : on mesure donc la latence ajoutée par rapport à NO LATENCY
+                if (path == 4) bestNoLat = best;
+                const bool ok = reported == expected && best - bestNoLat == expected && bestNoLat <= 1;
+                if (! ok) ++failures;
+                std::printf ("LATENCE %5.1f kHz  %-10s annoncée %4d éch. (%.2f ms), mesurée %4d éch. (pic brut %d)  %s\n",
+                             rate / 1000.0, pathName[path], reported, reported * 1000.0 / rate, best - bestNoLat, best, ok ? "OK" : "PROBLEME");
+            }
+            // x1 et NO LATENCY passent par la même chaîne : x1 doit être NO LATENCY retardé, à l'échantillon près
+            {
+                double e = 0, r = 0;
+                for (size_t i = (size_t) (rate * 0.3); i < outs[0].size(); ++i)
+                { const double d = outs[0][i] - outs[4][i - (size_t) fixedLat]; e += d * d; r += (double) outs[4][i] * outs[4][i]; }
+                const double db = 10.0 * std::log10 (e / r + 1e-30);
+                const bool ok = db < -60.0;
+                if (! ok) ++failures;
+                std::printf ("ALIGNEMENT %5.1f kHz  x1 = NO LATENCY retardé de %d éch. : différence %.1f dB sous le signal  %s\n",
+                             rate / 1000.0, fixedLat, db, ok ? "OK" : "PROBLEME");
+            }
+            // alignement : réponse de chaque mode (sinus purs), comparée au x8 : écart de gain et de phase
+            {
+                const double freqs[] = { 50, 100, 1000, 5000, 10000, 15000, 19000 };
+                std::complex<double> H[5][7];
+                for (int path = 0; path < 5; ++path)
+                    for (int f = 0; f < 7; ++f)
+                    {
+                        HitrProcessor p;
+                        p.setPlayConfigDetails (2, 2, rate, block);
+                        neutral (p); setPath (p, path);
+                        p.prepareToPlay (rate, block);
+                        juce::AudioBuffer<float> buf (2, block);
+                        juce::MidiBuffer midi;
+                        const int n = (int) (rate * 0.6);
+                        std::complex<double> acc { 0, 0 }, ref { 0, 0 };
+                        for (int pos = 0; pos < n; pos += block)
+                        {
+                            for (int i = 0; i < block; ++i)
+                            { const float v = 0.125f * (float) std::sin (juce::MathConstants<double>::twoPi * freqs[f] * (pos + i) / rate);
+                              buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                            p.processBlock (buf, midi);
+                            for (int i = 0; i < block; ++i)
+                                if (pos + i > (int) (rate * 0.3))
+                                {
+                                    const double w = juce::MathConstants<double>::twoPi * freqs[f] * (pos + i) / rate;
+                                    const std::complex<double> e (std::cos (w), -std::sin (w));
+                                    acc += (double) buf.getSample (0, i) * e;
+                                    // référence = entrée retardée de la latence annoncée du mode (fenêtre identique)
+                                    const double wd = w - juce::MathConstants<double>::twoPi * freqs[f] * (path == 4 ? 0 : fixedLat) / rate;
+                                    ref += 0.125 * std::sin (wd) * e;
+                                }
+                        }
+                        H[path][f] = acc / ref;
+                    }
+                // (a) chaque mode comparé au x8 ; (b) chaque mode comparé au x1, qui est exactement NO LATENCY
+                // retardé de la latence annoncée (vérifié ci-dessus) = comme le signal sec de SOBRIÉTÉ / du futur MIX. Critère : alignement exact à
+                // l'échantillon (phase < 1° jusqu'à 1 kHz) et gain identique (< 0,1 dB jusqu'à 15 kHz). La phase
+                // dans l'aigu est affichée : le retard fractionnaire de juce::dsp::Oversampling (Thiran) n'est
+                // exact qu'en basses fréquences.
+                for (int pass = 0; pass < 2; ++pass)
+                    for (int path = 0; path < 4; ++path)
+                    {
+                        if ((pass == 0 && path == 3) || (pass == 1 && path == 0)) continue;
+                        double worstDb = 0, lfDeg = 0, hf10 = 0, hf15 = 0;
+                        for (int f = 0; f < 7; ++f)
+                        {
+                            const auto r = pass == 0 ? H[path][f] / H[3][f] : H[path][f] / H[0][f];
+                            const double db = 20.0 * std::log10 (std::abs (r)), deg = std::abs (std::arg (r)) * 180.0 / juce::MathConstants<double>::pi;
+                            if (freqs[f] <= 15000) worstDb = juce::jmax (worstDb, std::abs (db));
+                            if (freqs[f] <= 1000) lfDeg = juce::jmax (lfDeg, deg);
+                            if (freqs[f] == 10000) hf10 = deg;
+                            if (freqs[f] == 15000) hf15 = deg;
+                        }
+                        const bool ok = worstDb < 0.1 && lfDeg < 1.0;
+                        if (! ok) ++failures;
+                        std::printf ("ALIGNEMENT %5.1f kHz  %-3s / %-10s gain %.2f dB, phase <=1 kHz %.2f°, 10 kHz %.1f°, 15 kHz %.1f°  %s\n",
+                                     rate / 1000.0, pathName[path], pass == 0 ? "x8" : "x1 (sec)", worstDb, lfDeg, hf10, hf15, ok ? "OK" : "PROBLEME");
+                    }
+                // NO LATENCY : phase à 50 Hz / 1 kHz -> retard de groupe propre du chemin des substances
+                const double gd = -(std::arg (H[4][2]) - std::arg (H[4][1])) / (juce::MathConstants<double>::twoPi * 900.0) * rate;
+                std::printf ("            NO LATENCY : retard de groupe 100 Hz-1 kHz %.2f éch. (chemin des substances, hors suréchantillonnage)\n", gd);
+            }
+        }
+
+        // transitions pendant la lecture : x1 -> x2 -> x4 -> x8 -> x4 -> x2 -> x1, puis NO LATENCY oui / non.
+        // Mesures : (1) écart avec le rendu x8 fixe (même retard, doit rester infime : rien de perdu ni décalé),
+        // (2) "clic" = pire dérivée seconde, comparée au signal stable, (3) l'annonce ne change que par latencyTick.
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+            for (const int blk : { 64, 512, 4096 })
+            {
+                const int len = (int) (rate * 5.0);
+                auto sig = [rate] (int i) {   // 220 Hz + 3,1 kHz, -12 dBFS
+                    const double t = i / rate;
+                    return (float) (0.18 * std::sin (juce::MathConstants<double>::twoPi * 220.0 * t)
+                                  + 0.07 * std::sin (juce::MathConstants<double>::twoPi * 3100.0 * t)); };
+                auto render = [&] (bool switching, bool sobriety, std::vector<float>& out, bool& announceOk)
+                {
+                    HitrProcessor p;
+                    p.setPlayConfigDetails (2, 2, rate, blk);
+                    neutral (p); setPath (p, 3);
+                    if (sobriety) setP (p, "sobriety", 1.f);
+                    p.prepareToPlay (rate, blk);
+                    juce::AudioBuffer<float> buf (2, blk);
+                    juce::MidiBuffer midi;
+                    const int seq[7] = { 0, 1, 2, 3, 2, 1, 0 };
+                    announceOk = true;
+                    for (int pos = 0; pos < len; pos += blk)
+                    {
+                        if (switching)
+                        {
+                            const double t = pos / rate;
+                            const int idx = (int) (t / 0.45);
+                            if (idx < 7) setPath (p, seq[idx]);
+                            else if (t < 3.8) setPath (p, 0);
+                            else if (t < 4.4) setPath (p, 4);   // NO LATENCY
+                            else setPath (p, 0);
+                        }
+                        const int before = p.getLatencySamples();
+                        const int m = juce::jmin (blk, len - pos);
+                        buf.setSize (2, m, false, false, true);
+                        for (int i = 0; i < m; ++i) { const float v = sig (pos + i); buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                        p.processBlock (buf, midi);
+                        if (p.getLatencySamples() != before) announceOk = false;   // jamais depuis processBlock
+                        for (int i = 0; i < m; ++i) out.push_back (buf.getSample (0, i));
+                        if ((pos / blk) % 4 == 0) p.latencyTick();   // le minuteur (fil des messages)
+                    }
+                };
+                for (const bool sob : { false, true })
+                {
+                    std::vector<float> ref, sw;
+                    bool a1 = true, a2 = true;
+                    render (false, sob, ref, a1);
+                    render (true, sob, sw, a2);
+                    // (1) écart avec la référence, sur la partie x1..x8 (avant NO LATENCY)
+                    const size_t start = (size_t) (rate * 0.2), endFixed = (size_t) (rate * 3.75);
+                    double maxErr = 0;
+                    for (size_t i = start; i < endFixed; ++i) maxErr = juce::jmax (maxErr, (double) std::abs (sw[i] - ref[i]));
+                    // (2) clics : dérivée seconde, pire valeur sur tout le rendu / pire valeur de la référence
+                    auto d2max = [&] (const std::vector<float>& v)
+                    { double m = 0; for (size_t i = start; i + 1 < v.size(); ++i) m = juce::jmax (m, (double) std::abs (v[i + 1] - 2.f * v[i] + v[i - 1])); return m; };
+                    const double clickDb = juce::Decibels::gainToDecibels (d2max (sw) / d2max (ref));
+                    // (3) après le retour de NO LATENCY, le signal doit coller de nouveau à la référence
+                    double tailErr = 0;
+                    for (size_t i = (size_t) (rate * 4.7); i < sw.size(); ++i) tailErr = juce::jmax (tailErr, (double) std::abs (sw[i] - ref[i]));
+                    const double errDb = juce::Decibels::gainToDecibels (maxErr, -200.0), tailDb = juce::Decibels::gainToDecibels (tailErr, -200.0);
+                    const bool ok = errDb < -50.0 && tailDb < -50.0 && clickDb < 1.0 && a2;
+                    if (! ok) ++failures;
+                    std::printf ("TRANSITIONS %5.1f kHz bloc %4d%s : x1..x8 écart %.1f dBFS, après NO LATENCY %.1f dBFS, clic %+.1f dB, annonce hors audio %s  %s\n",
+                                 rate / 1000.0, blk, sob ? " SOBRIÉTÉ" : "         ", errDb, tailDb, clickDb, a2 ? "oui" : "NON", ok ? "OK" : "PROBLEME");
+                }
+            }
+    }
+#endif
     std::printf (failures == 0 ? "\nTous les tests OK\n" : "\n%d test(s) a revoir\n", failures);
     return failures;
 }
