@@ -251,6 +251,34 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    // 2.0 (P0.3) : --slots-save <fichier> écrit un projet à 4 slots (actif : C) ; --state-load <fichier> le
+    // relit et affiche les réglages actifs. --state-load compile aussi avec l'ancienne version (-DHITR_OLD) :
+    // sert à vérifier qu'une 1.2.3 relit un projet 2.0 sans se tromper de réglages.
+    if (argc > 2 && juce::String (argv[1]) == "--slots-save")
+    {
+        HitrProcessor p;
+        p.setPlayConfigDetails (2, 2, sr, block);
+        p.prepareToPlay (sr, block);
+        const float modes[4] = { 3.f, 10.f, 27.f, 44.f }, doses[4] = { 0.2f, 0.4f, 0.6f, 0.8f };
+        for (int k : { 0, 1, 3, 2 }) { p.selectSlot (k); setP (p, "mode", modes[k]); setP (p, "dose", doses[k]); }
+        juce::MemoryBlock mb;
+        p.getStateInformation (mb);
+        juce::File (juce::String::fromUTF8 (argv[2])).replaceWithData (mb.getData(), mb.getSize());
+        return 0;
+    }
+    if (argc > 2 && juce::String (argv[1]) == "--state-load")
+    {
+        juce::MemoryBlock mb;
+        juce::File (juce::String::fromUTF8 (argv[2])).loadFileAsData (mb);
+        HitrProcessor p;
+        p.setPlayConfigDetails (2, 2, sr, block);
+        p.setStateInformation (mb.getData(), (int) mb.getSize());
+        p.prepareToPlay (sr, block);
+        std::printf ("mode %g dose %g slot actif %d\n", p.apvts.getRawParameterValue ("mode")->load(),
+                     p.apvts.getRawParameterValue ("dose")->load(), p.getABSlot());
+        return 0;
+    }
+
     int failures = 0;
     const char* titles[] = { "== Réglages par défaut (BPM)",
                              "== Extrêmes : MS, FREEZE, GRAIN 100%, WIDTH 200%, GAMME LIBRE",
@@ -636,6 +664,117 @@ int main (int argc, char** argv)
             }
     }
 
+
+#ifndef HITR_OLD
+    // 2.0 (P0.3) : slots A/B/C/D sauvés dans le projet (enfant "AB"), comme ravenn 2.8.2.
+    {
+        std::printf ("\n");
+        auto snap = [] (HitrProcessor& p) { std::vector<float> v; for (auto* prm : p.getParameters()) v.push_back (prm->getValue()); return v; };
+        auto same = [] (const std::vector<float>& a, const std::vector<float>& b)
+        { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); ++i) if (std::abs (a[i] - b[i]) > 1.0e-6f) return false; return true; };
+        auto hasAB = [] (const juce::ValueTree& t) { return t.getChildWithName ("AB").isValid(); };
+        struct Set { const char* id; float v; };
+        const std::vector<Set> sets[4] = {
+            { { "mode", 3.f },  { "dose", 0.2f }, { "heat", 0.5f }, { "thermType", 2.f } },
+            { { "mode", 10.f }, { "mix", 0.4f },  { "clip", 3.f },  { "mode2", 7.f }, { "blend2", 0.6f } },
+            { { "mode", 27.f }, { "overdose", 1.f }, { "os", 3.f }, { "fatten", 0.3f } },
+            { { "mode", 44.f }, { "noLatency", 1.f }, { "width", 1.7f }, { "output", -4.f } } };
+        std::vector<float> expect[4];
+        juce::MemoryBlock saved;
+        {
+            // sauvegarde : on règle les 4 slots, on finit sur C (2), puis on ferme le plugin
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            p.prepareToPlay (sr, block);
+            for (int k : { 0, 1, 3, 2 })
+            {
+                p.selectSlot (k);
+                for (auto& st : sets[k]) setP (p, st.id, st.v);
+                expect[k] = snap (p);
+            }
+            p.getStateInformation (saved);
+        }
+        // réouverture dans une nouvelle instance
+        HitrProcessor q;
+        q.setPlayConfigDetails (2, 2, sr, block);
+        q.setStateInformation (saved.getData(), (int) saved.getSize());
+        q.prepareToPlay (sr, block);
+        bool okOpen = q.getABSlot() == 2 && same (snap (q), expect[2]) && ! hasAB (q.apvts.state);
+        for (int k = 0; k < 4; ++k) okOpen = okOpen && q.slotHasState (k);
+        // la sauvegarde d'un projet rechargé est identique à l'originale
+        juce::MemoryBlock again;
+        q.getStateInformation (again);
+        const bool okRound = again == saved;
+        // comparaison des quatre slots, et le son tourne après chaque changement
+        bool okSlots = true, okAudio = true;
+        juce::AudioBuffer<float> buf (2, block);
+        juce::MidiBuffer midi;
+        for (int k : { 0, 1, 3, 2, 0 })
+        {
+            q.selectSlot (k);
+            const bool m = same (snap (q), expect[k]) && ! hasAB (q.apvts.state);
+            if (! m) std::printf ("   slot %c : réglages différents après rechargement\n", 'A' + k);
+            okSlots = okSlots && m;
+            for (int b = 0; b < 30; ++b)
+            {
+                for (int i = 0; i < block; ++i) { const float v = 0.3f * std::sin ((float) (b * block + i) * 0.03f); buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                q.processBlock (buf, midi);
+                for (int i = 0; i < block; ++i) if (! std::isfinite (buf.getSample (0, i))) okAudio = false;
+            }
+        }
+        // ancien projet (format 1.2.3 : pas d'enfant "AB") dans une instance neuve : réglages relus,
+        // slot A actif, B / C / D vides (comme avant)
+        bool okOld;
+        {
+            auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+            if (auto* abx = xml->getChildByName ("AB")) xml->removeChildElement (abx, true);
+            juce::MemoryBlock old;
+            juce::AudioProcessor::copyXmlToBinary (*xml, old);
+            HitrProcessor r;
+            r.setPlayConfigDetails (2, 2, sr, block);
+            r.setStateInformation (old.getData(), (int) old.getSize());
+            r.prepareToPlay (sr, block);
+            okOld = r.getABSlot() == 0 && same (snap (r), expect[2]);
+            for (int k = 1; k < 4; ++k) okOld = okOld && ! r.slotHasState (k);
+        }
+        // état abîmé : slot actif hors limites, index de slot faux, contenu d'un autre type -> ignorés, sans plantage
+        bool okBad = false;
+        if (auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize()); xml != nullptr && xml->getChildByName ("AB") != nullptr)
+        {
+            auto* abx = xml->getChildByName ("AB");
+            abx->setAttribute ("cur", 9);
+            auto* s1 = abx->createNewChildElement ("slot"); s1->setAttribute ("i", 7); s1->createNewChildElement ("HITR");
+            auto* s2 = abx->createNewChildElement ("slot"); s2->setAttribute ("i", 1); s2->createNewChildElement ("AUTRE");
+            juce::MemoryBlock bad;
+            juce::AudioProcessor::copyXmlToBinary (*xml, bad);
+            HitrProcessor r;
+            r.setPlayConfigDetails (2, 2, sr, block);
+            r.setStateInformation (bad.getData(), (int) bad.getSize());
+            r.prepareToPlay (sr, block);
+            okBad = r.getABSlot() == 3 && same (snap (r), expect[2]) && ! hasAB (r.apvts.state);
+            r.selectSlot (0);
+            okBad = okBad && same (snap (r), expect[0]);
+        }
+        // un projet sans slots remplis : seul le slot actif est écrit
+        bool okEmpty;
+        {
+            HitrProcessor r;
+            r.setPlayConfigDetails (2, 2, sr, block);
+            r.prepareToPlay (sr, block);
+            juce::MemoryBlock mb;
+            r.getStateInformation (mb);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+            auto* abx = xml->getChildByName ("AB");
+            okEmpty = abx != nullptr && abx->getNumChildElements() == 0 && abx->getIntAttribute ("cur", -1) == 0;
+        }
+        const bool all = okOpen && okRound && okSlots && okAudio && okOld && okBad && okEmpty;
+        if (! all) ++failures;
+        std::printf ("SLOTS A/B/C/D  réouverture (slot C actif, réglages) %s, sauvegarde identique après rechargement %s,\n"
+                     "               4 slots identiques %s, son après chaque slot %s, projet 1.2.3 sans slots %s, état abîmé %s, slots vides %s  %s\n",
+                     okOpen ? "OK" : "NON", okRound ? "OK" : "NON", okSlots ? "OK" : "NON", okAudio ? "OK" : "NON",
+                     okOld ? "OK" : "NON", okBad ? "OK" : "NON", okEmpty ? "OK" : "NON", all ? "OK" : "PROBLEME");
+    }
+#endif
 
 #ifndef HITR_OLD
     // 2.0 (P0.2) : latence fixe. x1 / x2 / x4 / x8 annoncent la même latence (x8 + garde-fou),
