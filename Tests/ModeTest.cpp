@@ -2,6 +2,40 @@
 // on vérifie stabilité, crêtes et volume. --snap <dossier> : captures de l'interface.
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include <atomic>
+#include <complex>
+#include <cstdlib>
+#include <new>
+
+//==============================================================================
+// 2.0 (P0.1) : compteur d'allocations. Actif seulement sur le fil qui appelle processBlock, et
+// seulement pendant processBlock, dans le test "ALLOCATIONS" (les autres fils de JUCE, comme le
+// minuteur, ne sont pas comptés). operator new est compté sur toutes les plateformes ;
+// malloc / calloc / realloc en plus sous Linux (JUCE HeapBlock passe par malloc).
+static thread_local bool gCountAllocs = false;
+static std::atomic<long> gAllocs { 0 };
+static inline void countAlloc() noexcept { if (gCountAllocs) gAllocs.fetch_add (1, std::memory_order_relaxed); }
+
+void* operator new (std::size_t n) { countAlloc(); if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new[] (std::size_t n) { countAlloc(); if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new (std::size_t n, const std::nothrow_t&) noexcept { countAlloc(); return std::malloc (n ? n : 1); }
+void* operator new[] (std::size_t n, const std::nothrow_t&) noexcept { countAlloc(); return std::malloc (n ? n : 1); }
+void operator delete (void* p) noexcept { std::free (p); }
+void operator delete[] (void* p) noexcept { std::free (p); }
+void operator delete (void* p, std::size_t) noexcept { std::free (p); }
+void operator delete[] (void* p, std::size_t) noexcept { std::free (p); }
+
+#if defined (__linux__) && defined (__GLIBC__)
+extern "C"
+{
+    void* __libc_malloc (size_t);
+    void* __libc_calloc (size_t, size_t);
+    void* __libc_realloc (void*, size_t);
+    void* malloc (size_t n) { countAlloc(); return __libc_malloc (n); }
+    void* calloc (size_t a, size_t b) { countAlloc(); return __libc_calloc (a, b); }
+    void* realloc (void* p, size_t n) { countAlloc(); return __libc_realloc (p, n); }
+}
+#endif
 
 static void setP (HitrProcessor& p, const char* id, float v)
 {
@@ -55,6 +89,74 @@ int main (int argc, char** argv)
     const double sr = 48000.0;
     const int block = 512, seconds = 6;
     const float notes[] = { 440.f, 523.25f, 659.25f, 587.33f, 493.88f, 392.f, 440.f, 329.63f };
+
+    // 2.0 : signal de mesure commun (mélodie à -6 dBFS + basse à 80 Hz, pour solliciter grave et aigu)
+    auto fillMelody = [&] (juce::AudioBuffer<float>& b, int pos, double& ph, double& phB)
+    {
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const int nIdx = ((pos + i) / (int) (sr / 4)) % 8;
+            ph += notes[nIdx] / sr; phB += 80.0 / sr;
+            const float s = 0.35f * (float) std::sin (juce::MathConstants<double>::twoPi * ph)
+                          + 0.15f * (float) std::sin (juce::MathConstants<double>::twoPi * phB);
+            b.setSample (0, i, s); b.setSample (1, i, s);
+        }
+    };
+
+    // --render <dossier> : 6 s de chaque substance (dose 100 %), en WAV 32 bits flottants, pour comparer
+    // deux versions (avant / après une correction DSP). Rien n'est vérifié ici.
+    if (argc > 2 && juce::String (argv[1]) == "--render")
+    {
+        juce::File dir (juce::String::fromUTF8 (argv[2]));
+        dir.createDirectory();
+        for (int m = 0; m < hitr::numModes; ++m)
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            setP (p, "mode", (float) m);
+            setP (p, "dose", 1.0f);
+            p.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> all (2, (int) sr * seconds), buf (2, block);
+            juce::MidiBuffer midi;
+            double ph = 0.0, phB = 0.0;
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                fillMelody (buf, pos, ph, phB);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            auto f = dir.getChildFile (juce::String (m + 1).paddedLeft ('0', 2) + ".wav");
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 32, {}, 0));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        }
+        // transitions.wav : 12 s, changement de substance toutes les 2 s entre des réglages de grave /
+        // aigu très différents (KÉTAMINE grave -3 dB, CANNABIS grave +4 / aigu -2, 3-MMC aigu +5)
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            setP (p, "dose", 1.0f);
+            p.prepareToPlay (sr, block);
+            const int seq[] = { 1, 0, 23, 1, 0, 23 };
+            juce::AudioBuffer<float> all (2, (int) sr * 12), buf (2, block);
+            juce::MidiBuffer midi;
+            double ph = 0.0, phB = 0.0;
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                setP (p, "mode", (float) seq[juce::jlimit (0, 5, pos / ((int) sr * 2))]);
+                fillMelody (buf, pos, ph, phB);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            auto f = dir.getChildFile ("transitions.wav");
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 32, {}, 0));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        }
+        return 0;
+    }
     int failures = 0;
     const char* titles[] = { "== Réglages par défaut (BPM)",
                              "== Extrêmes : MS, FREEZE, GRAIN 100%, WIDTH 200%, GAMME LIBRE",
@@ -308,6 +410,134 @@ int main (int argc, char** argv)
                { { "mode", 24.f }, { "dose", 0.9f }, { "width", 1.5f }, { "grain", 0.7f }, { "gsize", 2.f }, { "freeze", 1.f },
                  { "sync", 0.f }, { "division", 6.f }, { "delayms", 420.f }, { "transpose", 1.f },
                  { "mode2", 0.f }, { "heat", 0.f }, { "fatten", 0.f }, { "ott", 0.f }, { "sobriety", 0.f } });
+    }
+
+    // 2.0 (P0.1) : shelfs grave / aigu. Le nouveau filtre (gdsp::Shelf, double, sans allocation) doit avoir
+    // la même réponse que l'ancien (juce::dsp::IIR makeLowShelf / makeHighShelf), et des transitions
+    // plus propres : on compare les deux à une référence idéale (coefficients recalculés à chaque échantillon).
+    {
+        std::printf ("\n");
+        double worstResp = 0.0;
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+            for (int low = 0; low < 2; ++low)
+                for (int gdb = -12; gdb <= 12; ++gdb)
+                {
+                    const double f0 = low ? 160.0 : 7000.0;
+                    auto jc = low ? juce::dsp::IIR::Coefficients<double>::makeLowShelf (rate, f0, 0.7, juce::Decibels::decibelsToGain ((double) gdb))
+                                  : juce::dsp::IIR::Coefficients<double>::makeHighShelf (rate, f0, 0.7, juce::Decibels::decibelsToGain ((double) gdb));
+                    gdsp::Shelf sh; sh.prepare (rate, f0, 0.7, low == 1); sh.setGainDb ((double) gdb);
+                    for (int k = 0; k < 200; ++k)
+                    {
+                        const double f = 20.0 * std::pow (1000.0, (double) k / 199.0);
+                        if (f >= rate * 0.49) break;
+                        const double mj = jc->getMagnitudeForFrequency (f, rate);
+                        const auto& b = sh.ch[0];
+                        const std::complex<double> z = std::polar (1.0, -juce::MathConstants<double>::twoPi * f / rate);
+                        const auto h = (b.b0 + b.b1 * z + b.b2 * z * z) / (1.0 + b.a1 * z + b.a2 * z * z);
+                        worstResp = juce::jmax (worstResp, std::abs (juce::Decibels::gainToDecibels (std::abs (h)) - juce::Decibels::gainToDecibels (mj)));
+                    }
+                }
+        const bool okResp = worstResp < 0.001;
+        if (! okResp) ++failures;
+        std::printf ("SHELFS grave 160 Hz / aigu 7 kHz : ecart de reponse max avec l'ancien filtre %.6f dB (44,1 / 48 / 96 kHz, -12..+12 dB)  %s\n",
+                     worstResp, okResp ? "OK" : "PROBLEME");
+
+        // transitions : BASS 0 -> +6 dB et AIR 0 -> -6 dB à 0,5 s, retour à 0 à 1,5 s (lissage des substances : 0,3 s)
+        const double rate = 48000.0;
+        const int n = block, total = (int) (rate * 2.5);
+        juce::dsp::IIR::Filter<float> oldF[2];
+        gdsp::Shelf newF[2], ideal[2];
+        const double f0[2] = { 160.0, 7000.0 };
+        for (int k = 0; k < 2; ++k)
+        {
+            newF[k].prepare (rate, f0[k], 0.7, k == 0); ideal[k].prepare (rate, f0[k], 0.7, k == 0);
+            oldF[k].coefficients = k == 0 ? juce::dsp::IIR::Coefficients<float>::makeLowShelf (rate, 160.f, 0.7f, 1.f)
+                                          : juce::dsp::IIR::Coefficients<float>::makeHighShelf (rate, 7000.f, 0.7f, 1.f);
+        }
+        double cur[2] = { 0, 0 }, live[2] = { 0, 0 }, last[2] = { 0, 0 };
+        double maxOld = 0, maxNew = 0, sqOld = 0, sqNew = 0;
+        for (int pos = 0; pos < total; pos += n)
+        {
+            const double t = (double) pos / rate;
+            const double target[2] = { (t >= 0.5 && t < 1.5) ? 6.0 : 0.0, (t >= 0.5 && t < 1.5) ? -6.0 : 0.0 };
+            const double kk = 1.0 - std::exp (-(double) n / (0.3 * rate));
+            double step[2];
+            for (int k = 0; k < 2; ++k)
+            {
+                cur[k] += (target[k] - cur[k]) * kk;
+                step[k] = (cur[k] - live[k]) / (double) n;
+                if (std::abs (cur[k] - last[k]) > 0.05)   // ancien code : nouveaux coefficients (allocation) au-delà de 0,05 dB
+                {
+                    last[k] = cur[k];
+                    oldF[k].coefficients = k == 0 ? juce::dsp::IIR::Coefficients<float>::makeLowShelf (rate, 160.f, 0.7f, juce::Decibels::decibelsToGain ((float) last[k]))
+                                                  : juce::dsp::IIR::Coefficients<float>::makeHighShelf (rate, 7000.f, 0.7f, juce::Decibels::decibelsToGain ((float) last[k]));
+                }
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                const double x = 0.3 * std::sin (juce::MathConstants<double>::twoPi * 80.0 * (pos + i) / rate)
+                               + 0.3 * std::sin (juce::MathConstants<double>::twoPi * 9000.0 * (pos + i) / rate);
+                double yo = x, yn = x, yi = x;
+                for (int k = 0; k < 2; ++k)
+                {
+                    live[k] += step[k];
+                    if ((i & 15) == 0) newF[k].setGainDb (live[k]);
+                    ideal[k].setGainDb (live[k]);
+                    yo = oldF[k].processSample ((float) yo);
+                    yn = newF[k].process (0, yn);
+                    yi = ideal[k].process (0, yi);
+                }
+                maxOld = juce::jmax (maxOld, std::abs (yo - yi)); sqOld += (yo - yi) * (yo - yi);
+                maxNew = juce::jmax (maxNew, std::abs (yn - yi)); sqNew += (yn - yi) * (yn - yi);
+            }
+        }
+        auto dbfs = [] (double v) { return juce::Decibels::gainToDecibels (v, -200.0); };
+        const bool okTr = maxNew <= maxOld;
+        if (! okTr) ++failures;
+        std::printf ("SHELFS transitions (ecart a la reference ideale) : ancien crete %.1f dBFS / RMS %.1f dBFS ; nouveau crete %.1f dBFS / RMS %.1f dBFS  %s\n",
+                     dbfs (maxOld), dbfs (std::sqrt (sqOld / total)), dbfs (maxNew), dbfs (std::sqrt (sqNew / total)), okTr ? "OK" : "PROBLEME");
+    }
+
+    // 2.0 (P0.1) : AUCUNE allocation sur le fil audio pendant les changements de substance,
+    // de mélange, de DOSE / OVERDOSE et de TONE LOW / AIR (44,1 / 48 / 96 kHz)
+    {
+        std::printf ("\n");
+        struct Scene { const char* name; std::function<void (HitrProcessor&, int)> change; };
+        const Scene scenes[] = {
+            { "stable (aucun changement)",          [] (HitrProcessor&, int) {} },
+            { "changement de substance / 12 blocs", [] (HitrProcessor& p, int b) { if (b % 12 == 0) setP (p, "mode", (float) ((b / 12) % hitr::numModes)); } },
+            { "melange : couches et dosages",       [] (HitrProcessor& p, int b) { if (b % 10 == 0) { setP (p, "mode2", (float) ((b / 10) % 51)); setP (p, "mode3", (float) ((b / 10 + 17) % 51));
+                                                                                                         setP (p, "blend2", (float) ((b / 10) % 11) / 10.f); } } },
+            { "DOSE et OVERDOSE",                   [] (HitrProcessor& p, int b) { setP (p, "dose", (float) (b % 40) / 40.f); if (b % 30 == 0) setP (p, "overdose", (float) ((b / 30) % 2)); } },
+            { "TONE LOW / AIR",                     [] (HitrProcessor& p, int b) { setP (p, "toneLow", -6.f + (float) (b % 25) * 0.5f); setP (p, "toneAir", 6.f - (float) (b % 25) * 0.5f); } },
+        };
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+            for (auto& sc : scenes)
+            {
+                HitrProcessor p;
+                p.setPlayConfigDetails (2, 2, rate, block);
+                p.prepareToPlay (rate, block);
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer midi;
+                double ph = 0.0, phB = 0.0;
+                const int warm = 20, blocks = 600;
+                long allocs = 0; int blocksWith = 0;
+                for (int b = 0; b < warm + blocks; ++b)
+                {
+                    if (b >= warm) sc.change (p, b - warm);
+                    fillMelody (buf, b * block, ph, phB);
+                    const long before = gAllocs.load();
+                    gCountAllocs = b >= warm;
+                    p.processBlock (buf, midi);
+                    gCountAllocs = false;
+                    const long n = gAllocs.load() - before;
+                    allocs += n; if (n > 0) ++blocksWith;
+                }
+                const bool ok = allocs == 0;
+                if (! ok) ++failures;
+                std::printf ("ALLOCATIONS %5.1f kHz  %-36s %6ld allocations, %4d blocs sur %d  %s\n",
+                             rate / 1000.0, sc.name, allocs, blocksWith, blocks, ok ? "OK" : "PROBLEME");
+            }
     }
 
     std::printf (failures == 0 ? "\nTous les tests OK\n" : "\n%d test(s) a revoir\n", failures);
