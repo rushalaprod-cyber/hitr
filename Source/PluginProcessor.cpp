@@ -245,7 +245,19 @@ void HitrProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     for (int k = 0; k < 4; ++k) prepareChain (k);
     // latence fixe : celle du x8, plus la place du garde-fou True Peak (1 ms + 16 éch., comme ravenn)
-    guardLat = (int) std::lround (0.001 * sr) + 16;
+    guardLat = gdsp::Limiter::guardLatency (sr);   // = 1 ms + 16 éch. (P0.2 l'avait réservé)
+    {
+        ceilGuard.prepare (sr);
+        gdsp::Limiter::Settings gs;   // mêmes réglages que la garde de plafond de ravenn 2.8.1+
+        gs.ceilDb = outCeilDb;
+        gs.lookMs = gdsp::Limiter::guardLookMs; gs.attackMs = gdsp::Limiter::guardLookMs; gs.releaseMs = 40.0;
+        gs.linkT = gs.linkR = 1.0;
+        gs.style = gdsp::Limiter::Transparent;
+        gs.truePeak = true;
+        ceilGuard.configure (gs);
+        spCeil = std::pow (10.0, outCeilDb / 20.0);
+        spRel = 1.0 / (0.08 * sr);
+    }
     latTotal = chains[3].lat + guardLat;
     for (auto& ch : chains)
     {
@@ -255,6 +267,8 @@ void HitrProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         ch.ringMask = size - 1;
     }
     wNext.assign ((size_t) maxBlock, 0.0f);
+    splitL.assign ((size_t) maxBlock, 0.0f);
+    splitR.assign ((size_t) maxBlock, 0.0f);
 
     for (auto* s : { &mixSmooth, &widthSmooth, &grainSmooth, &outSmooth, &inSmooth })
         s->reset (sr, 0.05);
@@ -339,6 +353,9 @@ void HitrProcessor::startTransition (int target)
     if (fresh) resetChain (cn, cc);
     if (cn != cc) preroll = latTotal + chains[(size_t) cn].lat * 2 + (int) std::lround (0.05 * sr);
     else preroll = 0;
+    // 2.0 (P0.4) : en sortant de NO LATENCY, le garde-fou repart de zéro : il lui faut sa propre
+    // anticipation remplie (et un peu de marge) avant qu'on l'entende
+    if (pathCur == 4 && target != 4) preroll = std::max (preroll, guardLat + (int) std::lround (0.01 * sr));
     pathNext = target;
     xfPos = 0;
     xfLen = juce::jmax (1, (int) std::lround ((target == 4 || pathCur == 4 ? 0.03 : 0.02) * sr));
@@ -363,7 +380,8 @@ void HitrProcessor::resetDsp()
     pathNext = -1; preroll = 0; xfPos = 0;
     std::fill (latL.begin(), latL.end(), 0.0f);
     std::fill (latR.begin(), latR.end(), 0.0f);
-    compEnv = 0.0f; finalLimGain = 1.0f;
+    compEnv = 0.0f;
+    ceilGuard.reset(); guardActive = false; spActive = false; spGain = 1.0;
     agcIn = agcWet = 0.0f; agcGain = 1.0f;
     agIn = agOut = 0; autoG = 1.0;
     echoDelaySmooth = 0.0f;
@@ -377,6 +395,16 @@ static inline void advance (float& ph, float hz, float sr) { ph += hz / sr; ph -
 static inline float capDepthMs (float depthMs, float rateHz, float maxDev = 0.004f)
 {
     return juce::jmin (depthMs, maxDev / (twoPi * juce::jmax (0.01f, rateHz)) * 1000.0f);
+}
+
+// NO LATENCY : plafond -0,3 dBFS en crête ÉCHANTILLON seulement (pas d'anticipation possible sans
+// latence : les crêtes entre les échantillons ne sont pas garanties). Attaque instantanée, retour 80 ms.
+void HitrProcessor::protectSamplePeak (double* x) noexcept
+{
+    const double pk = std::max (std::abs (x[0]), std::abs (x[1]));
+    const double need = pk > spCeil ? spCeil / pk : 1.0;
+    spGain = std::min (need, spGain + (1.0 - spGain) * spRel);   // jamais au-dessus du plafond
+    x[0] *= spGain; x[1] *= spGain;
 }
 
 struct HitrProcessor::StageParams
@@ -913,7 +941,7 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
     //==========================================================================
     // 3) THERMAL -> FATTENER -> BODY -> CLIPPER, suréchantillonnés (2.0 : latence fixe, voir OsChain)
     int dA = 0, dB = 0;
-    bool switchDone = false;
+    bool switchDone = false, split = false, curNL = false, nextNL = false;
     {
         StageParams sp;
         sp.heatP = juce::jlimit (0.0f, 1.0f, P ("heat") + (overdose ? 0.35f : 0.0f));
@@ -951,6 +979,11 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
         const int padB = pathNext >= 0 ? padOf (pathNext) : padA;
         dA = delayOf (pathCur);
         dB = pathNext >= 0 ? delayOf (pathNext) : dA;
+        curNL = pathCur == 4;
+        nextNL = pathNext == 4;
+        // 2.0 (P0.4) : entre NO LATENCY et x1..x8, les deux chemins n'ont pas la même protection de
+        // sortie : on les garde séparés (L/R = chemin actuel, split = chemin entrant) jusqu'à l'étape 4
+        split = pathNext >= 0 && curNL != nextNL;
         float wt = 0.0f;
         for (int s = 0; s < n; ++s)
         {
@@ -963,12 +996,13 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
                 else { if (xfPos < xfLen) ++xfPos; wt = (float) xfPos / (float) xfLen; }
             }
             wNext[(size_t) s] = wt;
-            if (wt > 0.0f)
+            if (split || wt > 0.0f)
             {
                 const auto& B = chains[(size_t) cB];
                 const int ib = (B.ringW + s - padB) & B.ringMask;
-                o0 += wt * (B.ring[0][(size_t) ib] - o0);
-                o1 += wt * (B.ring[1][(size_t) ib] - o1);
+                const float b0 = B.ring[0][(size_t) ib], b1 = B.ring[1][(size_t) ib];
+                if (split) { splitL[(size_t) s] = b0; splitR[(size_t) s] = b1; }
+                else { o0 += wt * (b0 - o0); o1 += wt * (b1 - o1); }
             }
             L[s] = o0; R[s] = o1;
         }
@@ -989,32 +1023,43 @@ void HitrProcessor::processChunk (float* L, float* R, int n, double bpm, double 
         const bool autoGain = P ("autoGain") > 0.5f;
         const double ag = 1.0 - std::exp (-1.0 / (1.2 * sr));
         const int latSize = (int) latL.size(), latMask = latSize - 1;
+        // le garde-fou tourne dès qu'un chemin x1..x8 est en jeu ; repart de zéro s'il était arrêté
+        // (en NO LATENCY), pendant la pré-chauffe du changement de mode
+        const bool needGuard = ! curNL || (pathNext >= 0 && ! nextNL);
+        const bool needSP = curNL || split;
+        if (needGuard && ! guardActive) ceilGuard.reset();
+        if (needSP && ! spActive) spGain = 1.0;
+        guardActive = needGuard; spActive = needSP;
         double sumSq = 0.0;
         for (int s = 0; s < n; ++s)
         {
             const float dL = dryBuf.getSample (0, s), dR = dryBuf.getSample (1, s);
             const float og = outSmooth.getNextValue();
-            float o[2] = { L[s] * og, R[s] * og };
+            const float wn = wNext[(size_t) s];
+            double a[2] = { L[s] * og, R[s] * og };
+            double bb[2] = { 0.0, 0.0 };
+            if (split) { bb[0] = splitL[(size_t) s] * og; bb[1] = splitR[(size_t) s] * og; }
+            const double m0 = split ? a[0] + wn * (bb[0] - a[0]) : a[0];
+            const double m1 = split ? a[1] + wn * (bb[1] - a[1]) : a[1];
 
             agIn  += ag * (0.5 * (dL * dL + dR * dR) - agIn);
-            agOut += ag * (0.5 * (o[0] * o[0] + o[1] * o[1]) - agOut);
+            agOut += ag * (0.5 * (m0 * m0 + m1 * m1) - agOut);
             if (autoGain && agIn > 1e-9 && agOut > 1e-9)
                 autoG += (1.0 / (0.3 * sr)) * (juce::jlimit (0.0625, 16.0, std::sqrt (agIn / agOut)) - autoG);
             else if (! autoGain)
                 autoG += (1.0 / (0.05 * sr)) * (1.0 - autoG);
-            o[0] *= (float) autoG; o[1] *= (float) autoG;
+            for (int c = 0; c < 2; ++c) { a[c] *= autoG; bb[c] *= autoG; }
 
-            const float pk = juce::jmax (std::abs (o[0]), std::abs (o[1]));
-            const float need = pk * finalLimGain > 0.995f ? 0.995f / pk : 1.0f;
-            if (need < finalLimGain) finalLimGain = need;
-            else finalLimGain += (1.0f - finalLimGain) * (1.0f / (0.08f * (float) sr));
-            o[0] *= finalLimGain; o[1] *= finalLimGain;
+            // 2.0 (P0.4) : protection de sortie, avant SOBRIÉTÉ (le bypass reste le signal d'origine)
+            if (needGuard) ceilGuard.process (curNL ? bb : a, 2);
+            if (needSP) protectSamplePeak (curNL ? a : bb);
+            float o[2] = { (float) (split ? a[0] + wn * (bb[0] - a[0]) : a[0]),
+                           (float) (split ? a[1] + wn * (bb[1] - a[1]) : a[1]) };
 
             // signal sec retardé de la latence annoncée (pendant un changement de mode : même fondu que le traité)
             latL[(size_t) latW] = dL; latR[(size_t) latW] = dR;
             const int ra = (latW - dA + latSize) & latMask, rb = (latW - dB + latSize) & latMask;
             latW = (latW + 1) & latMask;
-            const float wn = wNext[(size_t) s];
             const float sL = latL[(size_t) ra] + wn * (latL[(size_t) rb] - latL[(size_t) ra]);
             const float sR = latR[(size_t) ra] + wn * (latR[(size_t) rb] - latR[(size_t) ra]);
             const float b = bypassMix.getNextValue();

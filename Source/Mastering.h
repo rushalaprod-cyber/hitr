@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace gdsp
 {
@@ -491,4 +492,237 @@ struct Thermal
 
     double dryPk = 0, limG = 1.0, pkRel = 0.999, limRel = 0.001;
 };
+//==============================================================================
+// 2.0 (P0.4) : LIMITEUR de ravenn 2.8.2 (Source/Modules.h, branche claude/project-thread-czemkz),
+// recopié tel quel (seul changement : shape::soft prend ici son genou 0,6 en argument).
+// hitr ne s'en sert que comme garde-fou de sortie : style Transparent, 1 ms d'anticipation,
+// détection True Peak 8x (32 points), plafond -0,3 dBTP.
+// LIMITEUR brickwall a anticipation.
+// Gain requis -> maintien du minimum sur la fenetre d'anticipation ->
+// relachement (dependant du programme) -> moyenne glissante (rampe d'attaque).
+// La moyenne de minimums couvrant le pic garantit qu'aucun echantillon ne
+// depasse le plafond. Detection true peak par interpolation (sinus cardinal fenetre).
+struct Limiter
+{
+    // Styles 8 a 11 : les 4 modes du Stealth Limiter (Tight, Balanced, Harmonics 1 lampe, Harmonics 2 transistor)
+    enum Style { Transparent = 0, Punchy, Dynamic, Allround, Aggressive, Modern, Bus, Safe,
+                 StealthTight, StealthBalanced, StealthHarm1, StealthHarm2, numStyles };
+
+    struct Settings
+    {
+        double gainDb = 0, ceilDb = -0.3, lookMs = 2, attackMs = 1, releaseMs = 80;
+        double linkT = 0.75, linkR = 0.5, soft = 0;
+        int style = 0;
+        bool truePeak = true;
+    };
+
+    double fs = 48000;
+    int maxLen = 1, L = 0, A = 1;
+    std::vector<double> dly[2];
+    int dPos = 0;
+
+    // min glissant (deque monotone) + moyenne glissante, par canal
+    std::vector<double> minVal[2]; std::vector<int> minIdx[2];
+    int mHead[2] {}, mTail[2] {};
+    std::vector<double> avgBuf[2]; double avgSum[2] {}; int avgPos = 0;
+    long long t = 0;
+
+    // Detection true peak : interpolation 8x par sinus cardinal fenetre (32 points ; 2.8.1 : 7 points
+    // entre deux echantillons au lieu de 3, le pic reel est mieux vu).
+    // Elle a D echantillons de retard, compenses en allongeant le retard du signal.
+    static constexpr int tpTaps = 32, tpD = 16, tpPhases = 7, tpC = tpD - 1;   // 2.8.1 : 32 points (avant 16)
+    double hist[2][tpTaps] {};
+    double tpCoef[tpPhases][tpTaps] {};
+    int D = 0;
+    double gRel[2] { 1, 1 }, gSlow[2] { 1, 1 };
+    double relC = 0, relSlowC = 0, ceil = 1, gainLin = 1, preclip = 0, tpMargin = 1;
+    int harm = 0;
+    Settings cur;
+    double lastGr = 1;
+
+    void prepare (double sampleRate)
+    {
+        fs = sampleRate;
+        maxLen = (int) std::ceil (0.0052 * fs) + 4 + tpD;
+        for (int ph = 0; ph < tpPhases; ++ph)
+        {
+            const double f = (double) (ph + 1) / (double) (tpPhases + 1);
+            double sum = 0;
+            for (int j = 0; j < tpTaps; ++j)
+            {
+                const double d = (double) (j - tpC) - f;
+                const double sinc = std::abs (d) < 1e-9 ? 1.0 : std::sin (pi * d) / (pi * d);
+                const double w = 0.5 + 0.5 * std::cos (pi * std::clamp (d / ((double) tpD + 0.5), -1.0, 1.0));
+                tpCoef[ph][j] = sinc * w;
+                sum += tpCoef[ph][j];
+            }
+            for (int j = 0; j < tpTaps; ++j) tpCoef[ph][j] /= sum;
+        }
+        for (int c = 0; c < 2; ++c)
+        {
+            dly[c].assign ((size_t) maxLen + 2, 0.0);
+            minVal[c].assign ((size_t) maxLen + 4, 1.0);
+            minIdx[c].assign ((size_t) maxLen + 4, 0);
+            avgBuf[c].assign ((size_t) maxLen + 2, 1.0);
+        }
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            std::fill (dly[c].begin(), dly[c].end(), 0.0);
+            std::fill (avgBuf[c].begin(), avgBuf[c].end(), 1.0);
+            avgSum[c] = (double) A;
+            mHead[c] = mTail[c] = 0;
+            gRel[c] = gSlow[c] = 1.0;
+            for (auto& h : hist[c]) h = 0;
+        }
+        dPos = avgPos = 0; t = 0;
+    }
+
+    static int lookFor (double fs, double lookMs) { return (int) std::lround (std::clamp (lookMs, 0.0, 5.0) * 0.001 * fs); }
+    // latence totale : anticipation + retard de la detection true peak (0 si pas d'anticipation)
+    static int latencyFor (double fs, double lookMs) { const int l = lookFor (fs, lookMs); return l > 0 ? l + tpD : 0; }
+    // 2.8.1 : garde de plafond en toute fin de chaine (apres OUT, MIX, Auto Gain) : 1 ms d anticipation
+    static constexpr double guardLookMs = 1.0;
+    static int guardLatency (double fs) { return latencyFor (fs, guardLookMs); }
+
+    void configure (const Settings& s) noexcept
+    {
+        const int newL = std::clamp (lookFor (fs, s.lookMs), 0, maxLen - 2 - tpD);
+        const int newD = newL > 0 ? tpD : 0;
+        if (newD != D) { D = newD; L = -1; }
+        double attack = std::min (s.attackMs, s.lookMs);
+        static constexpr double relMul[numStyles]  = { 1.4, 0.8, 0.5, 1.0, 0.35, 0.7, 2.0, 3.0, 1.0, 1.7, 1.1, 1.1 };
+        static constexpr double atkMul[numStyles]  = { 1.0, 0.45, 0.8, 1.0, 0.3, 0.7, 1.0, 1.0, 0.6, 1.0, 0.7, 0.7 };
+        static constexpr double clipAmt[numStyles] = { 0.0, 0.15, 0.0, 0.05, 0.4, 0.25, 0.0, 0.0, 0.6, 0.35, 0.3, 0.3 };
+        static constexpr int harmType[numStyles]   = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2 };
+        harm = harmType[std::clamp (s.style, 0, numStyles - 1)];
+        const int st = std::clamp (s.style, 0, numStyles - 1);
+        attack *= atkMul[st];
+        const int newA = std::clamp ((int) std::lround (attack * 0.001 * fs), 1, std::max (1, newL));
+        if (newL != L || newA != A) { L = newL; A = newA; reset(); }
+
+        const double rel = std::max (1.0, s.releaseMs * relMul[st]);
+        relC = 1.0 - std::exp (-1.0 / (rel * 0.001 * fs));
+        relSlowC = 1.0 - std::exp (-1.0 / (rel * 4.0 * 0.001 * fs));
+        // marge : 3 points interpoles ne voient pas tout a fait le vrai pic (~0,15 dB)
+        tpMargin = (st == Safe ? 0.97 : 1.0) * (s.truePeak ? 0.982 : 1.0);
+        ceil = std::pow (10.0, s.ceilDb / 20.0) * tpMargin;
+        gainLin = std::pow (10.0, s.gainDb / 20.0);
+        preclip = std::clamp (clipAmt[st] + s.soft, 0.0, 1.0);
+        cur = s;
+    }
+
+    // Pic autour de l'echantillon h[tpC] (= x(t-tpD)) : lui-meme + 7 points interpoles apres lui
+    inline double interPeak (const double* h) const noexcept
+    {
+        double m = std::abs (h[tpC]);
+        for (int ph = 0; ph < tpPhases; ++ph)
+        {
+            double y = 0;
+            for (int j = 0; j < tpTaps; ++j) y += tpCoef[ph][j] * h[j];
+            m = std::max (m, std::abs (y));
+        }
+        return m;
+    }
+
+    inline void pushMin (int c, double v) noexcept
+    {
+        const int cap = (int) minVal[c].size();
+        while (mTail[c] != mHead[c])
+        {
+            const int last = (mTail[c] - 1 + cap) % cap;
+            if (minVal[c][(size_t) last] >= v) mTail[c] = last; else break;
+        }
+        minVal[c][(size_t) mTail[c]] = v; minIdx[c][(size_t) mTail[c]] = (int) (t & 0x3fffffff);
+        mTail[c] = (mTail[c] + 1) % cap;
+        while (mHead[c] != mTail[c])
+        {
+            const int idx = minIdx[c][(size_t) mHead[c]];
+            const int age = ((int) (t & 0x3fffffff) - idx) & 0x3fffffff;
+            if (age > L) mHead[c] = (mHead[c] + 1) % cap; else break;
+        }
+    }
+
+    // amount (2.8.1) : 1 = limitation normale ; 0 = simple retard (bypass, delta), entre les deux = fondu
+    void process (double* x, int nch, double amount = 1.0) noexcept
+    {
+        const double softRef = ceil * 1.4;
+        double req[2] { 1, 1 };
+        for (int c = 0; c < nch; ++c)
+        {
+            double v = x[c] * gainLin;
+            if (harm == 1)        // Harmonics 1 : couleur lampe (paires)
+                v = ceil * (std::tanh (v / ceil * 0.9 + 0.12 * (v / ceil) * (v / ceil) / (1.0 + (v / ceil) * (v / ceil))) / 0.9);
+            else if (harm == 2)   // Harmonics 2 : couleur transistor (impaires)
+                v = ceil * std::atan (v / ceil * 1.1) / std::atan (1.1);
+            if (preclip > 0)   // arrondit les pointes avant le limiteur
+                v += preclip * (softRef * shape::soft (v / softRef, 0.6) - v);
+            x[c] = v;
+
+            double pk;
+            if (D > 0)
+            {
+                auto* h = hist[c];
+                for (int j = 0; j < tpTaps - 1; ++j) h[j] = h[j + 1];
+                h[tpTaps - 1] = v;
+                pk = cur.truePeak ? interPeak (h) : std::abs (h[tpC]);
+            }
+            else pk = std::abs (v);
+            req[c] = pk > ceil ? ceil / pk : 1.0;
+        }
+        if (nch == 2)
+        {
+            const double lk = std::min (req[0], req[1]);
+            for (int c = 0; c < 2; ++c) req[c] = cur.linkT * lk + (1.0 - cur.linkT) * req[c];
+        }
+
+        double g[2] { 1, 1 };
+        for (int c = 0; c < nch; ++c)
+        {
+            pushMin (c, req[c]);
+            const double held = minVal[c][(size_t) mHead[c]];
+            // relachement dependant du programme : rapide sur un pic isole,
+            // plus lent quand la limitation est dense (moins de pompage)
+            gSlow[c] += (held < gSlow[c] ? relC * 0.25 : relSlowC) * (held - gSlow[c]);
+            if (held < gRel[c]) gRel[c] = held;
+            else
+            {
+                const double k = gSlow[c] < gRel[c] * 0.97 ? 0.5 * (relC + relSlowC) : relC;
+                gRel[c] = std::min (held, gRel[c] + k * (held - gRel[c]));
+            }
+            g[c] = gRel[c];
+        }
+        if (nch == 2)
+        {
+            const double lk = std::min (g[0], g[1]);
+            for (int c = 0; c < 2; ++c) g[c] = cur.linkR * lk + (1.0 - cur.linkR) * g[c];
+        }
+
+        double grMin = 1;
+        const int rd = (dPos - L - D + (int) dly[0].size()) % (int) dly[0].size();
+        for (int c = 0; c < nch; ++c)
+        {
+            // moyenne glissante sur A echantillons
+            auto& ab = avgBuf[c];
+            const int ap = avgPos % A;
+            avgSum[c] += g[c] - ab[(size_t) ap];
+            ab[(size_t) ap] = g[c];
+            const double gs = std::min (1.0, avgSum[c] / (double) A);
+
+            dly[c][(size_t) dPos] = x[c];
+            const double y = dly[c][(size_t) rd] * (1.0 + amount * (gs - 1.0));
+            x[c] = amount >= 1.0 ? std::clamp (y, -ceil, ceil) : y;
+            grMin = std::min (grMin, gs);
+        }
+        avgPos = (avgPos + 1) % A;
+        dPos = (dPos + 1) % (int) dly[0].size();
+        ++t;
+        lastGr = grMin;
+    }
+};
+
 } // namespace gdsp
