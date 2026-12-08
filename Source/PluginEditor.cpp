@@ -2,6 +2,7 @@
 
 using namespace juce;
 using namespace hitr;
+using i18n::tr;
 
 String hui::u (const char* s) { return String::fromUTF8 (s); }
 
@@ -22,321 +23,8 @@ static int layerIndex (HitrProcessor& p, int n)   // couche 2 ou 3 -> index de s
     return (v >= 0 && v < numModes && v != currentModeIndex (p)) ? v : -1;
 }
 
-// Panneau "verre" : ombre portée, corps translucide biseauté, lueur, pastille + titre (style ravenn)
-static void drawGlassPanel (Graphics& g, Rectangle<int> area, const String& title, Colour c, float s = 1.f)
-{
-    auto r = area.toFloat();
-    DropShadow (Colours::black.withAlpha (0.75f), roundToInt (22 * s), { 0, roundToInt (10 * s) }).drawForRectangle (g, area);
-    g.setGradientFill (ColourGradient (Colour (0xff111722).withAlpha (0.88f), r.getX(), r.getY(),
-                                       Colour (0xff040508).withAlpha (0.93f), r.getX(), r.getBottom(), false));
-    g.fillRoundedRectangle (r, 9.f * s);
-    g.setGradientFill (ColourGradient (c.withAlpha (0.13f), r.getX(), r.getY(), c.withAlpha (0.0f), r.getX(), r.getY() + 54.f * s, false));
-    g.fillRoundedRectangle (r.withHeight (54.f * s), 9.f * s);
-    g.setGradientFill (ColourGradient (c.withAlpha (0.7f), r.getX(), r.getY(), hui::edge.withAlpha (0.8f), r.getRight(), r.getBottom(), false));
-    g.drawRoundedRectangle (r.reduced (0.5f), 9.f * s, 1.f);
-    g.setColour (Colours::white.withAlpha (0.12f));
-    g.drawLine (r.getX() + 12.f, r.getY() + 1.f, r.getRight() - 12.f, r.getY() + 1.f, 1.f);
-    g.setColour (Colours::black.withAlpha (0.7f));
-    g.drawLine (r.getX() + 12.f, r.getBottom() - 1.f, r.getRight() - 12.f, r.getBottom() - 1.f, 1.f);
-    if (title.isEmpty()) return;
-    const float dotX = r.getX() + 17.f * s, dotY = r.getY() + 18.f * s;
-    glowBlob (g, c.withAlpha (0.55f), dotX, dotY, 10.f * s);
-    g.setColour (c);
-    g.fillEllipse (dotX - 3.f * s, dotY - 3.f * s, 6.f * s, 6.f * s);
-    g.setColour (hui::text);
-    g.setFont (hui::font (11.5f * s, true, 0.22f));
-    g.drawText (title, Rectangle<float> (dotX + 11.f * s, dotY - 9.f * s, r.getWidth() - 40.f * s, 18.f * s), Justification::centredLeft);
-}
-
 //==============================================================================
-HitrLookAndFeel::HitrLookAndFeel() { refreshColours(); }
-
-void HitrLookAndFeel::refreshColours()
-{
-    setColour (PopupMenu::backgroundColourId, Colour (0xff0a0d12));
-    setColour (PopupMenu::highlightedBackgroundColourId, Colour (0xff3d7bff).withAlpha (0.35f));
-    setColour (PopupMenu::textColourId, hui::text);
-    setColour (PopupMenu::highlightedTextColourId, Colours::white);
-    setColour (PopupMenu::headerTextColourId, hui::dim);
-    setColour (ComboBox::textColourId, hui::text);
-    setColour (TextButton::buttonColourId, hui::panel);
-    setColour (TextButton::textColourOffId, hui::text.withAlpha (0.82f));
-    setColour (TextButton::textColourOnId, Colours::white);
-    setColour (TooltipWindow::backgroundColourId, Colour (0xff10141c));
-    setColour (TooltipWindow::textColourId, hui::text);
-    setColour (TooltipWindow::outlineColourId, hui::edge);
-    setColour (AlertWindow::backgroundColourId, Colour (0xff0f1220));
-    setColour (AlertWindow::textColourId, hui::text);
-    setColour (AlertWindow::outlineColourId, hui::edge);
-    setColour (TextEditor::backgroundColourId, Colour (0xff0b0f15));
-    setColour (TextEditor::textColourId, hui::text);
-    setColour (TextEditor::outlineColourId, hui::edge);
-}
-
-void HitrLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
-                                        float startAngle, float endAngle, Slider& slider)
-{
-    const float size = (float) jmin (w, h);
-    auto b = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).withSizeKeepingCentre (size, size).reduced (size * 0.05f);
-    const float radius = b.getWidth() * 0.5f;
-    if (radius < 8.f) return;
-    const auto c = b.getCentre();
-    const float lw = jmax (2.5f, radius * 0.085f);
-    const float arcR = radius - lw;
-    const auto fill = slider.findColour (Slider::rotarySliderFillColourId);
-    const auto fill2 = fill.withRotatedHue (-0.09f).brighter (0.25f);
-    const PathStrokeType stroke (lw, PathStrokeType::curved, PathStrokeType::rounded);
-    const float kr = arcR - lw * 1.75f;
-
-    glowBlob (g, Colours::black.withAlpha (0.75f), c.x, c.y + kr * 0.28f, kr * 1.35f);
-    for (int i = 0; i <= 30; ++i)
-    {
-        const float a = startAngle + (float) i / 30.f * (endAngle - startAngle);
-        const auto pt = c.getPointOnCircumference (radius - lw * 0.1f + lw * 0.55f, a);
-        const float d = (i % 5 == 0) ? lw * 0.30f : lw * 0.16f;
-        g.setColour ((a <= startAngle + pos * (endAngle - startAngle) ? fill : hui::dim).withAlpha (i % 5 == 0 ? 0.65f : 0.32f));
-        g.fillEllipse (pt.x - d, pt.y - d, d * 2.f, d * 2.f);
-    }
-    Path trackPath;
-    trackPath.addCentredArc (c.x, c.y, arcR, arcR, 0.f, startAngle, endAngle, true);
-    g.setColour (Colours::black.withAlpha (0.6f));
-    g.strokePath (trackPath, PathStrokeType (lw + 2.f, PathStrokeType::curved, PathStrokeType::rounded));
-    g.setColour (hui::track);
-    g.strokePath (trackPath, stroke);
-
-    float zero = 0.f;
-    if (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0)
-        zero = (float) slider.valueToProportionOfLength (0.0);
-    const float a0 = startAngle + zero * (endAngle - startAngle);
-    const float a1 = startAngle + pos * (endAngle - startAngle);
-    if (std::abs (a1 - a0) > 0.002f)
-    {
-        Path val;
-        val.addCentredArc (c.x, c.y, arcR, arcR, 0.f, jmin (a0, a1), jmax (a0, a1), true);
-        for (int i = 4; i >= 1; --i)
-        {
-            g.setColour (fill.withAlpha (0.065f));
-            g.strokePath (val, PathStrokeType (lw * (1.f + (float) i * 0.9f), PathStrokeType::curved, PathStrokeType::rounded));
-        }
-        g.setGradientFill (ColourGradient (fill, b.getX(), b.getBottom(), fill2, b.getRight(), b.getY(), false));
-        g.strokePath (val, stroke);
-    }
-
-    g.setGradientFill (ColourGradient (Colour (0xff2c3644), c.x - kr * 0.3f, c.y - kr * 0.8f,
-                                       Colour (0xff040609), c.x + kr * 0.4f, c.y + kr, true));
-    g.fillEllipse (c.x - kr, c.y - kr, kr * 2.f, kr * 2.f);
-    g.setGradientFill (ColourGradient (Colours::white.withAlpha (0.22f), c.x, c.y - kr,
-                                       Colours::white.withAlpha (0.0f), c.x, c.y + kr * 0.2f, false));
-    g.drawEllipse (c.x - kr, c.y - kr, kr * 2.f, kr * 2.f, 1.2f);
-    g.setGradientFill (ColourGradient (Colours::white.withAlpha (0.10f), c.x, c.y - kr * 0.9f,
-                                       Colours::white.withAlpha (0.0f), c.x, c.y - kr * 0.1f, false));
-    g.fillEllipse (c.x - kr * 0.7f, c.y - kr * 0.92f, kr * 1.4f, kr * 0.9f);
-    g.setColour (fill.withAlpha (0.12f));
-    g.drawEllipse (c.x - kr * 0.80f, c.y - kr * 0.80f, kr * 1.6f, kr * 1.6f, 1.f);
-    g.setColour (Colours::black.withAlpha (0.6f));
-    g.drawEllipse (c.x - kr - 1.5f, c.y - kr - 1.5f, kr * 2.f + 3.f, kr * 2.f + 3.f, 1.2f);
-    const auto p0 = c.getPointOnCircumference (kr * 0.62f, a1), p1 = c.getPointOnCircumference (kr * 0.93f, a1);
-    const float bw = jmax (1.6f, lw * 0.32f);
-    g.setColour (fill.withAlpha (0.30f));
-    g.drawLine ({ p0, p1 }, bw * 3.2f);
-    g.setColour (Colours::white.withAlpha (0.95f));
-    g.drawLine ({ p0, p1 }, bw);
-
-    g.setColour (hui::text);
-    g.setFont (hui::font (jmax (8.5f, kr * 0.30f), true));
-    g.drawFittedText (slider.getTextFromValue (slider.getValue()), Rectangle<float> (kr * 1.55f, kr * 0.6f).withCentre (c).toNearestInt(),
-                      Justification::centred, 1, 0.65f);
-}
-
-void HitrLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos, float, float,
-                                        Slider::SliderStyle, Slider& s)
-{
-    auto r = Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
-    auto trackR = r.withSizeKeepingCentre (r.getWidth(), 6.f);
-    const auto c = s.findColour (Slider::thumbColourId);
-    g.setColour (Colours::black.withAlpha (0.7f));
-    g.fillRoundedRectangle (trackR.translated (0, -1.f), 3.f);
-    g.setColour (hui::track);
-    g.fillRoundedRectangle (trackR, 3.f);
-    auto fillR = trackR.withRight (pos);
-    g.setGradientFill (ColourGradient (c.darker (0.4f), fillR.getX(), 0, c, fillR.getRight(), 0, false));
-    g.fillRoundedRectangle (fillR, 3.f);
-    glowBlob (g, c.withAlpha (0.5f), pos, r.getCentreY(), 10.f);
-    g.setColour (Colours::white);
-    g.fillEllipse (pos - 5.f, r.getCentreY() - 5.f, 10.f, 10.f);
-}
-
-void HitrLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool hover, bool down)
-{
-    auto r = b.getLocalBounds().toFloat().reduced (3.f);
-    const float rad = jmin (6.f, r.getHeight() * 0.24f);
-    const auto acc = b.findColour (TextButton::buttonOnColourId);
-    const float alpha = b.isEnabled() ? 1.f : 0.35f;
-
-    if (b.getProperties().contains ("tab"))
-    {
-        const bool on = b.getToggleState();
-        g.setGradientFill (ColourGradient (Colour (on ? 0xff151d2a : 0xff090c11).withAlpha (0.95f), r.getX(), r.getY(),
-                                           Colour (0xff030406).withAlpha (0.95f), r.getX(), r.getBottom(), false));
-        g.fillRoundedRectangle (r, rad);
-        g.setColour (hui::edge.brighter (hover ? 0.5f : 0.f));
-        g.drawRoundedRectangle (r, rad, 1.f);
-        if (on)
-        {
-            auto line = r.removeFromBottom (2.f).reduced (6.f, 0.f);
-            g.setGradientFill (ColourGradient (acc.withAlpha (0.f), line.getX(), 0, acc, line.getCentreX(), 0, true));
-            g.fillRect (line);
-            glowBlob (g, acc.withAlpha (0.25f), r.getCentreX(), r.getBottom(), r.getWidth() * 0.35f);
-        }
-        return;
-    }
-
-    g.setColour (Colours::black.withAlpha (0.55f * alpha));
-    g.fillRoundedRectangle (r.translated (0.f, down ? 1.f : 2.5f), rad);
-    if (b.getToggleState())
-    {
-        for (int i = 3; i >= 1; --i)
-        {
-            g.setColour (acc.withAlpha (0.13f * alpha));
-            g.fillRoundedRectangle (r.expanded ((float) i), rad + (float) i);
-        }
-        g.setGradientFill (ColourGradient (acc.brighter (0.35f).withMultipliedAlpha (alpha), r.getX(), r.getY(),
-                                           acc.darker (0.5f).withMultipliedAlpha (alpha), r.getX(), r.getBottom(), false));
-        g.fillRoundedRectangle (r, rad);
-        g.setColour (Colours::white.withAlpha (0.3f * alpha));
-        g.drawLine (r.getX() + rad, r.getY() + 1.f, r.getRight() - rad, r.getY() + 1.f, 1.f);
-    }
-    else
-    {
-        g.setGradientFill (ColourGradient (Colour (0xff151b26).brighter (hover ? 0.15f : 0.f).withMultipliedAlpha (alpha), r.getX(), r.getY(),
-                                           Colour (0xff07090d).withMultipliedAlpha (alpha), r.getX(), r.getBottom(), false));
-        g.fillRoundedRectangle (r, rad);
-        g.setColour (Colours::white.withAlpha (0.07f * alpha));
-        g.drawLine (r.getX() + rad, r.getY() + 1.f, r.getRight() - rad, r.getY() + 1.f, 1.f);
-        g.setColour (acc.withAlpha ((hover ? 0.85f : 0.38f) * alpha));
-        g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.f);
-    }
-    if (down)
-    {
-        g.setColour (Colours::black.withAlpha (0.2f));
-        g.fillRoundedRectangle (r, rad);
-    }
-}
-
-void HitrLookAndFeel::drawButtonText (Graphics& g, TextButton& b, bool, bool)
-{
-    auto col = b.findColour (b.getToggleState() ? TextButton::textColourOnId : TextButton::textColourOffId);
-    if (b.getProperties().contains ("tab")) col = b.getToggleState() ? Colours::white : hui::dim;
-    else if (b.getToggleState() && b.findColour (TextButton::buttonOnColourId).getPerceivedBrightness() > 0.7f)
-        col = Colour (0xff05080d);
-    g.setColour (col.withMultipliedAlpha (b.isEnabled() ? 1.f : 0.4f));
-    const float h = (float) b.getHeight();
-    g.setFont (hui::font (jlimit (8.f, 15.f, h * 0.34f), true, 0.1f));
-    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (6, 2), Justification::centred, 1, 0.55f);
-}
-
-void HitrLookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box)
-{
-    auto r = Rectangle<float> (0, 0, (float) w, (float) h).reduced (3.f);
-    const float rad = jmin (6.f, r.getHeight() * 0.24f);
-    g.setColour (Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (r.translated (0.f, 2.5f), rad);
-    g.setGradientFill (ColourGradient (Colour (0xff141a24), r.getX(), r.getY(), Colour (0xff07090d), r.getX(), r.getBottom(), false));
-    g.fillRoundedRectangle (r, rad);
-    g.setColour (accent.withAlpha (box.isMouseOver (true) ? 0.85f : 0.5f));
-    g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.f);
-    Path arrow;
-    const float ax = r.getRight() - r.getHeight() * 0.5f - 6.f, ay = r.getCentreY(), as = jmax (3.f, r.getHeight() * 0.12f);
-    arrow.startNewSubPath (ax - as, ay - as * 0.5f);
-    arrow.lineTo (ax, ay + as * 0.5f);
-    arrow.lineTo (ax + as, ay - as * 0.5f);
-    g.setColour (hui::dim);
-    g.strokePath (arrow, PathStrokeType (1.5f, PathStrokeType::curved, PathStrokeType::rounded));
-}
-
-void HitrLookAndFeel::positionComboBoxText (ComboBox& box, Label& label)
-{
-    label.setBounds (box.getLocalBounds().reduced (box.getHeight() / 2, 1).withTrimmedRight (box.getHeight() / 3));
-    label.setFont (getComboBoxFont (box));
-}
-Font HitrLookAndFeel::getComboBoxFont (ComboBox& b) { return hui::font (jlimit (9.f, 17.f, (float) b.getHeight() * 0.42f), true, 0.06f); }
-Font HitrLookAndFeel::getPopupMenuFont() { return hui::font (15.f); }
-
-//==============================================================================
-Knob::Knob (AudioProcessorValueTreeState& s, const String& id, const String& t, const String& tip) : title (t)
-{
-    setComponentID (id);
-    setName (t);
-    slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
-    slider.setMouseDragSensitivity (220);
-    slider.setTooltip (tip);
-    addAndMakeVisible (slider);
-    att = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
-    if (auto* prm = s.getParameter (id))
-        slider.setDoubleClickReturnValue (true, prm->convertFrom0to1 (prm->getDefaultValue()));
-}
-void Knob::resized()
-{
-    auto r = getLocalBounds();
-    r.removeFromBottom (jmax (14, getHeight() / 7));
-    slider.setBounds (r);
-}
-void Knob::paint (Graphics& g)
-{
-    const int lh = jmax (14, getHeight() / 7);
-    auto r = getLocalBounds().removeFromBottom (lh);
-    g.setColour (hui::text.withAlpha (0.8f));
-    g.setFont (hui::font (jlimit (8.f, 13.f, (float) lh * 0.72f), true, 0.16f));
-    g.drawFittedText (title, r, Justification::centred, 1, 0.6f);
-}
-
-Pill::Pill (AudioProcessorValueTreeState& s, const String& id, const String& text, const String& tip)
-{
-    setComponentID (id);
-    setName (text);
-    button.setButtonText (text);
-    button.setClickingTogglesState (true);
-    button.setTooltip (tip);
-    addAndMakeVisible (button);
-    att = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, id, button);
-}
-
-Segmented::Segmented (AudioProcessorValueTreeState& s, const String& id, const String& tip, int cols) : columns (cols)
-{
-    auto* prm = dynamic_cast<AudioParameterChoice*> (s.getParameter (id));
-    jassert (prm != nullptr);
-    setComponentID (id);
-    if (prm != nullptr) setName (prm->getName (40));
-    for (int i = 0; i < prm->choices.size(); ++i)
-    {
-        auto* b = buttons.add (new TextButton (prm->choices[i]));
-        b->setTooltip (tip);
-        b->onClick = [this, i] { attachment->setValueAsCompleteGesture ((float) i); };
-        addAndMakeVisible (b);
-    }
-    attachment = std::make_unique<ParameterAttachment> (*prm, [this] (float v)
-    {
-        const int idx = roundToInt (v);
-        for (int i = 0; i < buttons.size(); ++i) buttons[i]->setToggleState (i == idx, dontSendNotification);
-    });
-    attachment->sendInitialUpdate();
-}
-void Segmented::resized()
-{
-    const int n = buttons.size();
-    const int cols = columns > 0 ? columns : n;
-    const int rows = (n + cols - 1) / cols;
-    const int w = getWidth() / cols, h = getHeight() / jmax (1, rows);
-    for (int i = 0; i < n; ++i)
-        buttons[i]->setBounds ((i % cols) * w, (i / cols) * h, w, h);
-}
-
-//==============================================================================
-ModeTile::ModeTile (int i) : Button (String (i)), index (i)
-{
-    setTooltip (u (modes()[(size_t) i].name) + u (u8" — clic : substance principale · clic droit / Maj+clic : l'ajouter au mélange"));
-}
+ModeTile::ModeTile (int i) : Button (String (i)), index (i) {}
 
 void ModeTile::mouseDown (const MouseEvent& e)
 {
@@ -367,74 +55,76 @@ void ModeTile::mouseUp (const MouseEvent& e)
     Button::mouseUp (e);
 }
 
+// 2.0 : tuile VENOM (matière noire, pastille arrondie) ; la couleur de la substance reste l'indicateur
 void ModeTile::paintButton (Graphics& g, bool hover, bool down)
 {
     const auto& m = modes()[(size_t) index];
     const Colour c (m.c1), c2 (m.c2);
     auto r = getLocalBounds().toFloat().reduced (2.5f);
-    const float rad = 6.f;
+    const float rad = jmin (8.f, r.getHeight() * 0.3f);
 
-    g.setColour (Colours::black.withAlpha (0.6f));
-    g.fillRoundedRectangle (r.translated (0.f, down ? 1.f : 2.5f), rad);
     if (role == 1)
     {
-        for (int i = 4; i >= 1; --i) { g.setColour (c.withAlpha (0.11f)); g.fillRoundedRectangle (r.expanded ((float) i), rad + (float) i); }
-        g.setGradientFill (ColourGradient (c.brighter (0.25f), r.getX(), r.getY(), c2.darker (0.3f), r.getRight(), r.getBottom(), false));
+        glowBlob (g, c.withAlpha (0.22f), r.getCentreX(), r.getCentreY(), r.getWidth() * 0.6f);
+        g.setGradientFill (ColourGradient (c, r.getX(), r.getY(), c2.interpolatedWith (c, 0.4f), r.getRight(), r.getBottom(), false));
         g.fillRoundedRectangle (r, rad);
-        g.setColour (Colours::white.withAlpha (0.35f));
-        g.drawLine (r.getX() + rad, r.getY() + 1.f, r.getRight() - rad, r.getY() + 1.f, 1.f);
     }
     else
     {
-        g.setGradientFill (ColourGradient (Colour (0xff161c27).brighter (hover ? 0.18f : 0.f), r.getX(), r.getY(),
-                                           Colour (0xff06080b), r.getX(), r.getBottom(), false));
+        g.setColour (Colour (0xff0e0e11).brighter (hover ? 0.22f : 0.f));
         g.fillRoundedRectangle (r, rad);
-        // liseré de couleur de la substance
-        g.setGradientFill (ColourGradient (c.withAlpha (0.55f), r.getX(), r.getY(), c2.withAlpha (0.0f), r.getX() + r.getWidth() * 0.7f, r.getY(), false));
-        g.fillRoundedRectangle (r.withHeight (3.f), 1.5f);
-        g.setColour (Colours::white.withAlpha (0.06f));
-        g.drawRoundedRectangle (r, rad, 1.f);
+        g.setColour (role >= 2 ? c : (hover ? c.withAlpha (0.7f) : Colour (0xff2e2e35)));
+        g.drawRoundedRectangle (r.reduced (0.5f), rad, role >= 2 ? 1.6f : 1.f);
+        // point de couleur de la substance
+        const float d = jmax (4.f, r.getHeight() * 0.11f);
+        g.setColour (c.withAlpha (role >= 2 || hover ? 1.f : 0.75f));
+        g.fillEllipse (r.getX() + d * 1.1f, r.getY() + d * 1.1f, d, d);
         if (role >= 2)
         {
+            const float bs = jmax (12.f, r.getHeight() * 0.3f);
+            auto badge = Rectangle<float> (bs, bs).withPosition (r.getRight() - bs - 3.f, r.getY() + 3.f);
             g.setColour (c);
-            g.drawRoundedRectangle (r.reduced (1.f), rad, 1.8f);
-            glowBlob (g, c.withAlpha (0.35f), r.getRight() - 9.f, r.getY() + 9.f, 12.f);
-            g.setColour (c);
-            g.fillEllipse (r.getRight() - 16.f, r.getY() + 3.f, 13.f, 13.f);
-            g.setColour (Colours::black);
-            g.setFont (hui::font (9.f, true));
-            g.drawText ("+" + String (role), Rectangle<float> (r.getRight() - 16.f, r.getY() + 3.f, 13.f, 13.f), Justification::centred);
-        }
-        else if (hover)
-        {
-            g.setColour (c.withAlpha (0.6f));
-            g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.f);
+            g.fillEllipse (badge);
+            g.setColour (c.getPerceivedBrightness() > 0.55f ? Colours::black : Colours::white);
+            g.setFont (venom::font (bs * 0.62f, true));
+            g.drawText (String (role), badge, Justification::centred);
         }
     }
-    const bool dark = role == 1 && c.getPerceivedBrightness() > 0.65f;
-    g.setColour (dark ? Colour (0xff05080d) : (role == 1 ? Colours::white : hui::text.withAlpha (0.85f)));
-    g.setFont (hui::font (jlimit (8.f, 12.5f, r.getHeight() * 0.24f), true, 0.08f));
-    g.drawFittedText (u (m.shortName), r.reduced (4.f, 2.f).toNearestInt(), Justification::centred, 1, 0.6f);
+    if (down) { g.setColour (Colours::white.withAlpha (0.08f)); g.fillRoundedRectangle (r, rad); }
+    const bool dark = role == 1 && c.getPerceivedBrightness() > 0.6f;
+    g.setColour (role == 1 ? (dark ? Colour (0xff050507) : Colours::white) : venom::text.withAlpha (0.88f));
+    g.setFont (venom::font (jlimit (9.f, 15.f, r.getHeight() * 0.27f)));
+    g.drawFittedText (venom::lower (i18n::modeShort (index)), r.reduced (5.f, 2.f).toNearestInt(), Justification::centred, 1, 0.65f);
 }
 
 //==============================================================================
 LayerChip::LayerChip (HitrProcessor& p, int n) : proc (p), num (n)
 {
+    setName ("layer" + String (n));
     blend.setSliderStyle (Slider::LinearHorizontal);
     blend.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
-    blend.setTooltip (u (u8"Dosage de cette couche dans le mélange."));
     addAndMakeVisible (blend);
     att = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (p.apvts, n == 2 ? "blend2" : "blend3", blend);
-    removeBtn.setTooltip (u (u8"Retire cette substance du mélange."));
     removeBtn.onClick = [this] { proc.undo.beginNewTransaction(); proc.setParam (num == 2 ? "mode2" : "mode3", 0.f); };
+    removeBtn.getProperties().set ("keepCase", true);
     addAndMakeVisible (removeBtn);
-    refresh();
+    applyLanguage();
+    refresh (true);
 }
 
-void LayerChip::refresh()
+void LayerChip::applyLanguage()
+{
+    blend.setTooltip (tr ("layer.blend.tip"));
+    blend.getProperties().set ("title", tr ("layer.blend"));
+    removeBtn.setTooltip (tr ("layer.remove.tip"));
+    removeBtn.getProperties().set ("title", tr ("layer.remove"));
+    repaint();
+}
+
+void LayerChip::refresh (bool force)
 {
     const int idx = layerIndex (proc, num);
-    if (idx == shown) return;
+    if (idx == shown && ! force) return;
     shown = idx;
     blend.setVisible (idx >= 0);
     removeBtn.setVisible (idx >= 0);
@@ -451,46 +141,45 @@ void LayerChip::resized()
 {
     auto r = getLocalBounds().reduced (4);
     removeBtn.setBounds (r.removeFromRight (r.getHeight()).reduced (1));
-    blend.setBounds (r.removeFromRight (r.getWidth() / 2).reduced (2, 0));
+    blend.setBounds (r.removeFromRight (r.getWidth() * 45 / 100).reduced (4, 0));
 }
 
 void LayerChip::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (2.f);
+    const float rad = r.getHeight() * 0.5f;
     const int idx = layerIndex (proc, num);
     if (idx < 0)
     {
         Path p;
-        p.addRoundedRectangle (r, 7.f);
+        p.addRoundedRectangle (r, rad);
         Path dashed;
         const float dash[] = { 4.f, 4.f };
         PathStrokeType (1.f).createDashedStroke (dashed, p, dash, 2);
-        g.setColour (hui::dim.withAlpha (0.6f));
+        g.setColour (venom::dim.withAlpha (0.6f));
         g.fillPath (dashed);
-        g.setFont (hui::font (10.5f, true, 0.08f));
-        g.drawFittedText (u (u8"+ COUCHE ") + String (num) + u (u8" · clic droit sur une substance"), r.reduced (8.f, 2.f).toNearestInt(),
+        g.setFont (venom::font (jlimit (9.f, 14.f, r.getHeight() * 0.34f)));
+        g.drawFittedText (venom::lower (tr ("layer.empty").replace ("%1", String (num))), r.reduced (14.f, 2.f).toNearestInt(),
                           Justification::centred, 1, 0.6f);
         return;
     }
-    const auto& m = modes()[(size_t) idx];
-    const Colour c (m.c1);
-    g.setColour (Colours::black.withAlpha (0.5f));
-    g.fillRoundedRectangle (r.translated (0.f, 2.f), 7.f);
-    g.setGradientFill (ColourGradient (c.withAlpha (0.28f), r.getX(), r.getY(), Colour (0xff07090d), r.getRight(), r.getBottom(), false));
-    g.fillRoundedRectangle (r, 7.f);
-    g.setColour (c.withAlpha (0.8f));
-    g.drawRoundedRectangle (r, 7.f, 1.2f);
-    glowBlob (g, c.withAlpha (0.6f), r.getX() + 14.f, r.getCentreY(), 9.f);
+    const Colour c (modes()[(size_t) idx].c1);
+    g.setColour (Colour (0xff0e0e11));
+    g.fillRoundedRectangle (r, rad);
+    g.setColour (c.withAlpha (0.85f));
+    g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.2f);
+    const float d = r.getHeight() * 0.28f;
     g.setColour (c);
-    g.fillEllipse (r.getX() + 10.f, r.getCentreY() - 4.f, 8.f, 8.f);
-    g.setColour (Colours::white);
-    g.setFont (hui::font (11.5f, true, 0.1f));
-    auto text = r.withTrimmedLeft (24.f).withWidth (r.getWidth() * 0.5f - 26.f);
-    g.drawFittedText ("+ " + u (m.name), text.toNearestInt(), Justification::centredLeft, 1, 0.6f);
+    g.fillEllipse (Rectangle<float> (d, d).withCentre ({ r.getX() + rad, r.getCentreY() }));
+    g.setColour (venom::text);
+    g.setFont (venom::font (jlimit (9.f, 14.f, r.getHeight() * 0.36f)));
+    auto text = r.withTrimmedLeft (rad + d).withRight (blend.getX() - 4.f);
+    g.drawFittedText (venom::lower ("+ " + i18n::modeName (idx)), text.toNearestInt(), Justification::centredLeft, 1, 0.6f);
 }
 
 //==============================================================================
-//  TRIP VIEW
+//  TRIP VIEW (code de 1.2 conservé : seuls les textes passent par les langues)
+//==============================================================================
 //==============================================================================
 namespace
 {
@@ -876,7 +565,7 @@ void TripView::timerCallback()
     t += (1.0 / 40.0) * (double) speed;
     level += (jmin (1.f, proc.outputLevel.load() * 4.f) - level) * 0.25f;
     parallax += (mouseTarget - parallax) * 0.08f;
-    repaint();
+    if (isShowing()) repaint();   // 2.0 : rien a dessiner quand la fenetre est cachee
 }
 
 void TripView::paint (Graphics& g)
@@ -908,7 +597,7 @@ void TripView::paint (Graphics& g)
     layer (0.2f, m, 1.f, [] (Ctx& k) { drawFarLayer (k); });
     layer (0.6f, m, 1.f, [&] (Ctx& k) { drawVisual (k, m.visual); });
     // couches de mélange : leurs visuels se superposent
-    String title = u (m.name);
+    String title = i18n::modeName (idx);
     for (int n = 2; n <= 3; ++n)
     {
         const int li = layerIndex (proc, n);
@@ -916,7 +605,7 @@ void TripView::paint (Graphics& g)
         const auto& lm = modes()[(size_t) li];
         const float a = jlimit (0.15f, 0.85f, param (proc, n == 2 ? "blend2" : "blend3") * 0.9f);
         layer (0.75f, lm, a, [&] (Ctx& k) { drawVisual (k, lm.visual); });
-        title << " + " << u (lm.name);
+        title << " + " << i18n::modeName (li);
     }
 
     g.setGradientFill (ColourGradient (Colours::transparentBlack, r.getCentreX(), r.getCentreY(),
@@ -947,7 +636,7 @@ void TripView::paint (Graphics& g)
     const bool merged = title.contains (" + ");
     auto nameArea = r.withSizeKeepingCentre (r.getWidth() - 40.f, r.getHeight() * 0.3f)
                      .translated (-parallax.x * 18.f + shake.x, -r.getHeight() * 0.05f - parallax.y * 12.f + shake.y);
-    const String shownTitle = sober ? u (u8"SOBRIÉTÉ") : title;
+    const String shownTitle = sober ? i18n::tr ("sobriety").toUpperCase() : title;
     const float fh = jmin (r.getHeight() * (merged ? 0.11f : 0.17f), r.getWidth() / (float) jmax (6, shownTitle.length()) * 1.25f);
     g.setFont (hui::font (fh, true, 0.18f));
     const Colour c1 (m.c1), c2 (m.c2);
@@ -978,7 +667,7 @@ void TripView::paint (Graphics& g)
 
     g.setColour (hui::text.withAlpha (0.88f));
     g.setFont (hui::font (13.5f, false, 0.02f).italicised());
-    g.drawFittedText (sober ? u (u8"Le plugin est en pause : tu entends le son d'origine, sans aucune substance.") : u (m.desc),
+    g.drawFittedText (sober ? i18n::tr ("trip.sober") : i18n::modeDesc (idx),
                       r.reduced (40.f, 14.f).removeFromBottom (46.f).toNearestInt(), Justification::centred, 3, 0.9f);
 
     g.setFont (hui::font (11.f, true, 0.2f));
@@ -1021,15 +710,15 @@ void EffectsView::paint (Graphics& g)
     struct Row { const char* label; float value; };
     const Row rows[] =
     {
-        { u8"HAUTEUR",      clamp01 ((transpose ? std::abs (v[PITCH]) / 5.f : 0.f) + v[SHIMMER] * 0.4f) },
-        { u8"TEMPS",        clamp01 (v[WOW] / 18.f + v[STUTTER] + v[DLY] * 0.5f) },
-        { u8"ESPACE",       clamp01 (v[VERB] + v[SHIMMER] * 0.5f + v[DLY] * 0.6f) },
-        { u8"COULEURS",     clamp01 (v[PHASER] + v[CHORUS] * 0.6f + v[FLANGE] * 0.7f) },
-        { u8"FILTRE",       clamp01 (v[LP] + v[HP] + v[FLFO]) },
-        { u8"GRAIN",        clamp01 (v[DRIVE] + v[CRUSH] + v[RING]) },
-        { u8"GRANULAR",     clamp01 (v[G_MIX] * grain * 2.f / jmax (0.05f, dose)) },
-        { u8"PULSATION",    clamp01 (v[TREM] + v[PAN] * 0.7f) },
-        { u8"DISSOCIATION", clamp01 (v[DROPOUT] * 2.f + std::abs (v[WIDTH] - 1.f) * 0.4f + v[CHAOS] * 0.5f + v[STUTTER] * 0.3f) },
+        { "fx.pitch",      clamp01 ((transpose ? std::abs (v[PITCH]) / 5.f : 0.f) + v[SHIMMER] * 0.4f) },
+        { "fx.time",        clamp01 (v[WOW] / 18.f + v[STUTTER] + v[DLY] * 0.5f) },
+        { "fx.space",       clamp01 (v[VERB] + v[SHIMMER] * 0.5f + v[DLY] * 0.6f) },
+        { "fx.colours",     clamp01 (v[PHASER] + v[CHORUS] * 0.6f + v[FLANGE] * 0.7f) },
+        { "fx.filter",       clamp01 (v[LP] + v[HP] + v[FLFO]) },
+        { "fx.grit",        clamp01 (v[DRIVE] + v[CRUSH] + v[RING]) },
+        { "fx.granular",     clamp01 (v[G_MIX] * grain * 2.f / jmax (0.05f, dose)) },
+        { "fx.pulse",    clamp01 (v[TREM] + v[PAN] * 0.7f) },
+        { "fx.dissociation", clamp01 (v[DROPOUT] * 2.f + std::abs (v[WIDTH] - 1.f) * 0.4f + v[CHAOS] * 0.5f + v[STUTTER] * 0.3f) },
     };
     const int num = (int) (sizeof (rows) / sizeof (rows[0]));
     auto r = getLocalBounds().toFloat();
@@ -1037,10 +726,10 @@ void EffectsView::paint (Graphics& g)
     for (int i = 0; i < num; ++i)
     {
         auto row = r.removeFromTop (rowH).reduced (0.f, rowH * 0.2f);
-        auto label = row.removeFromLeft (104.f);
+        auto label = row.removeFromLeft (r.getWidth() * 0.25f);
         g.setColour (hui::text.withAlpha (0.75f));
-        g.setFont (hui::font (jmin (10.f, rowH * 0.75f), true, 0.14f));
-        g.drawText (u (rows[i].label), label, Justification::centredLeft);
+        g.setFont (hui::font (jmin (12.f * venom::uiScale, rowH * 0.8f)));
+        g.drawFittedText (venom::lower (i18n::tr (rows[i].label)), label.toNearestInt(), Justification::centredLeft, 1, 0.7f);
         auto bar = row.withTrimmedRight (4.f);
         g.setColour (Colours::black.withAlpha (0.7f));
         g.fillRoundedRectangle (bar.translated (0.f, -1.f), 3.f);
@@ -1103,7 +792,7 @@ void ThermalView::paint (Graphics& g)
     g.setColour (hot);
     g.strokePath (curve, PathStrokeType (2.f, PathStrokeType::curved));
     g.setColour (hui::text.withAlpha (0.8f));
-    g.setFont (hui::font (10.f, true, 0.2f));
+    g.setFont (hui::font (12.f * venom::uiScale));
     g.drawText (HitrProcessor::thermalTypeNames()[jlimit (0, 5, type)] + "  " + String (roundToInt (heat * 100.f)) + " %",
                 r.reduced (8.f, 6.f), Justification::topLeft);
     // jauge de mouvement
@@ -1117,6 +806,7 @@ void ThermalView::paint (Graphics& g)
 
 void ClipMeter::timerCallback()
 {
+    if (! isShowing()) return;
     const float v = -proc.clipGrDb.load();
     disp = v > disp ? v : disp + (v - disp) * 0.15f;
     if (v >= hold) { hold = v; holdT = 40; }
@@ -1128,8 +818,8 @@ void ClipMeter::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
     g.setColour (hui::text.withAlpha (0.75f));
-    g.setFont (hui::font (10.f, true, 0.18f));
-    g.drawText ("GR  -" + String (disp, 1) + " dB", r.removeFromTop (14.f), Justification::centredLeft);
+    g.setFont (hui::font (12.f * venom::uiScale));
+    g.drawText ("gr  -" + String (disp, 1) + " db", r.removeFromTop (16.f * venom::uiScale), Justification::centredLeft);
     auto bar = r.reduced (0.f, 3.f);
     g.setColour (Colours::black.withAlpha (0.7f));
     g.fillRoundedRectangle (bar, 4.f);
@@ -1145,27 +835,18 @@ void ClipMeter::paint (Graphics& g)
 }
 
 //==============================================================================
-// PAGE DES PRESETS (reprise de ravenn)
+// PAGE DES PRESETS (reprise de ravenn, style VENOM)
 PresetBrowser::PresetBrowser (HitrProcessor& p) : proc (p)
 {
-    search.setTextToShowWhenEmpty (u (u8"Rechercher un preset…"), hui::dim);
-    search.setFont (hui::font (15.f));
+    search.setFont (venom::font (15.f));
     search.onTextChange = [this] { rebuildTiles(); };
     addAndMakeVisible (search);
-    closeBtn.setButtonText ("FERMER");
-    folderBtn.setButtonText ("DOSSIER");
-    deleteBtn.setButtonText ("SUPPR.");
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     saveBtn.onClick = [this] { if (onSave) onSave(); };
     importBtn.onClick = [this] { if (onImport) onImport(); };
     exportBtn.onClick = [this] { if (onExport) onExport(); };
     folderBtn.onClick = [this] { proc.presets.openFolder(); };
     deleteBtn.onClick = [this] { if (onDelete) onDelete(); };
-    saveBtn.setTooltip (u (u8"Sauvegarde le réglage actuel dans tes presets."));
-    importBtn.setTooltip (u (u8"Importe des fichiers .preset (copiés dans Documents/hitr/Presets)."));
-    exportBtn.setTooltip (u (u8"Exporte le réglage actuel dans un fichier .preset, où tu veux (pour le partager)."));
-    folderBtn.setTooltip (u (u8"Ouvre le dossier des presets."));
-    deleteBtn.setTooltip (u (u8"Met ton preset actuel à la corbeille (les presets d'usine ne s'effacent pas)."));
     for (auto* b : { &closeBtn, &saveBtn, &importBtn, &exportBtn, &folderBtn, &deleteBtn }) addAndMakeVisible (b);
     closeBtn.setToggleState (true, dontSendNotification);
     refresh();
@@ -1174,26 +855,41 @@ PresetBrowser::PresetBrowser (HitrProcessor& p) : proc (p)
 void PresetBrowser::syncSelection()
 {
     const auto cur = proc.presets.getCurrent();
-    for (auto* t : tiles) t->setToggleState (t->getButtonText() == cur, dontSendNotification);
+    for (auto* t : tiles) t->setToggleState (t->getName() == cur, dontSendNotification);
 }
 
 void PresetBrowser::refresh()
 {
+    search.setTextToShowWhenEmpty (tr ("presets.search"), venom::dim);
+    closeBtn.setButtonText (tr ("close"));
+    saveBtn.setButtonText (tr ("save"));
+    importBtn.setButtonText (tr ("presets.import"));
+    exportBtn.setButtonText (tr ("presets.export"));
+    folderBtn.setButtonText (tr ("presets.folder"));
+    deleteBtn.setButtonText (tr ("presets.delete"));
+    saveBtn.setTooltip (tr ("presets.save.tip"));
+    importBtn.setTooltip (tr ("presets.import.tip"));
+    exportBtn.setTooltip (tr ("presets.export.tip"));
+    folderBtn.setTooltip (tr ("presets.folder.tip"));
+    deleteBtn.setTooltip (tr ("presets.delete.tip"));
+
     catBtns.clear();
-    StringArray cats { "TOUS" };
+    StringArray cats { "*all*" };
     for (auto& [c, names] : proc.presets.getFactoryByCategory()) cats.add (c);
-    if (! proc.presets.getUserNames().isEmpty()) cats.add ("MES PRESETS");
+    if (! proc.presets.getUserNames().isEmpty()) cats.add ("*user*");
+    if (! cats.contains (category)) category = "*all*";
     for (auto& c : cats)
     {
-        auto* b = catBtns.add (new TextButton (c));
+        auto* b = catBtns.add (new TextButton (c == "*all*" ? tr ("presets.all") : (c == "*user*" ? tr ("presets.user") : c)));
+        b->setName (c);
         b->getProperties().set ("tab", true);
-        b->setColour (TextButton::buttonOnColourId, accent);
         b->setToggleState (c == category, dontSendNotification);
-        b->onClick = [this, c] { category = c; for (auto* x : catBtns) x->setToggleState (x->getButtonText() == c, dontSendNotification); rebuildTiles(); };
+        b->onClick = [this, c] { category = c; for (auto* x : catBtns) x->setToggleState (x->getName() == c, dontSendNotification); rebuildTiles(); };
         addAndMakeVisible (b);
     }
     for (auto* b : { &closeBtn, &saveBtn, &importBtn, &exportBtn, &folderBtn, &deleteBtn })
-        b->setColour (TextButton::buttonOnColourId, accent);
+        b->setColour (TextButton::buttonOnColourId, venom::accent);
+    for (auto* b : catBtns) b->setColour (TextButton::buttonOnColourId, venom::accent);
     rebuildTiles();
 }
 
@@ -1203,12 +899,13 @@ void PresetBrowser::rebuildTiles()
     const auto q = search.getText().trim().toLowerCase();
     auto addTile = [&] (const String& name, const String& cat)
     {
-        if (category != "TOUS" && category != cat) return;
+        if (category != "*all*" && category != cat) return;
         if (q.isNotEmpty() && ! name.toLowerCase().contains (q)) return;
         auto* b = tiles.add (new TextButton (name));
-        b->setColour (TextButton::buttonOnColourId, accent);
+        b->setName (name);
+        b->setColour (TextButton::buttonOnColourId, venom::accent);
         b->setToggleState (name == proc.presets.getCurrent(), dontSendNotification);
-        b->setTooltip (cat);
+        b->setTooltip (cat == "*user*" ? tr ("presets.user") : cat);
         b->onClick = [this, name]
         {
             proc.undo.beginNewTransaction ("Preset");
@@ -1220,7 +917,7 @@ void PresetBrowser::rebuildTiles()
     };
     for (auto& [c, names] : proc.presets.getFactoryByCategory())
         for (auto& n : names) addTile (n, c);
-    for (auto& n : proc.presets.getUserNames()) addTile (n, "MES PRESETS");
+    for (auto& n : proc.presets.getUserNames()) addTile (n, "*user*");
     resized();
 }
 
@@ -1229,19 +926,19 @@ void PresetBrowser::resized()
     const float s = (float) getWidth() / 1320.f;
     auto px = [s] (float v) { return roundToInt (v * s); };
     panel = getLocalBounds().reduced (px (60), px (24));
-    auto a = panel.reduced (px (18)).withTrimmedTop (px (26));
+    auto a = panel.reduced (px (18)).withTrimmedTop (px (30));
     auto top = a.removeFromTop (px (36));
     closeBtn.setBounds (top.removeFromRight (px (100)));
     top.removeFromRight (px (8));
-    folderBtn.setBounds (top.removeFromRight (px (90)));
-    deleteBtn.setBounds (top.removeFromRight (px (80)));
-    exportBtn.setBounds (top.removeFromRight (px (80)));
-    importBtn.setBounds (top.removeFromRight (px (80)));
-    saveBtn.setBounds (top.removeFromRight (px (70)));
+    folderBtn.setBounds (top.removeFromRight (px (96)));
+    deleteBtn.setBounds (top.removeFromRight (px (96)));
+    exportBtn.setBounds (top.removeFromRight (px (90)));
+    importBtn.setBounds (top.removeFromRight (px (90)));
+    saveBtn.setBounds (top.removeFromRight (px (80)));
     top.removeFromRight (px (12));
-    search.setBounds (top);
+    search.setBounds (top.reduced (0, px (2)));
     a.removeFromTop (px (12));
-    auto left = a.removeFromLeft (px (200));
+    auto left = a.removeFromLeft (px (210));
     for (auto* b : catBtns) { b->setBounds (left.removeFromTop (px (34))); left.removeFromTop (px (4)); }
     a.removeFromLeft (px (16));
     tileArea = a;
@@ -1253,13 +950,15 @@ void PresetBrowser::resized()
 
 void PresetBrowser::paint (Graphics& g)
 {
+    const float s = (float) getWidth() / 1320.f;
     g.fillAll (Colours::black.withAlpha (0.74f));
-    drawGlassPanel (g, panel, "PRESETS", accent, (float) getWidth() / 1320.f);
+    venom::drawPanel (g, panel.toFloat(), s);
+    venom::drawPanelTitle (g, panel.toFloat().withTrimmedTop (4.f * s), "presets", s, venom::accent);
     if (tiles.isEmpty())
     {
-        g.setColour (hui::dim);
-        g.setFont (hui::font (13.f));
-        g.drawText (u (u8"Aucun preset ne correspond."), tileArea, Justification::centredTop);
+        g.setColour (venom::dim);
+        g.setFont (venom::font (14.f * s));
+        g.drawText (venom::lower (tr ("presets.none")), tileArea, Justification::centredTop);
     }
 }
 
@@ -1270,64 +969,43 @@ static constexpr float baseW = 1320.f, baseH = 880.f;
 
 HitrEditor::HitrEditor (HitrProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
-      dose (p.apvts, "dose", "DOSE", u (u8"Intensité : de sobre à la dose complète des substances.")),
-      trip (p.apvts, "trip", "TRIP", u (u8"Vitesse des mouvements (en BPM : multiplie la division).")),
-      mix (p.apvts, "mix", "MIX", u (u8"Mélange son traité / son d'origine (à puissance constante).")),
-      output (p.apvts, "output", "OUTPUT", u (u8"Volume de sortie.")),
-      width (p.apvts, "width", "WIDTH", u (u8"Largeur stéréo : 0 % mono, 100 % normal, 200 % très large.")),
-      widthFreq (p.apvts, "widthFreq", "W. FREQ", u (u8"Sous cette fréquence, les basses ne sont jamais élargies (restent solides en mono).")),
-      overdose (p.apvts, "overdose", "OVERDOSE", u (u8"Tout passe au-delà de 100 % : plus de chaos, de chaleur, de grains et de vitesse.")),
-      sobriety (p.apvts, "sobriety", u (u8"SOBRIÉTÉ"), u (u8"Bypass : tu entends le son d'origine (fondu sans clic, latence compensée).")),
-      noLatency (p.apvts, "noLatency", "NO LATENCY", u (u8"Zéro latence : coupe le suréchantillonnage de THERMAL / FATTENER / CLIPPER.")),
-      autoGain (p.apvts, "autoGain", "AUTO GAIN", u (u8"Ramène la sortie au volume de l'entrée, pour comparer honnêtement avec SOBRIÉTÉ.")),
-      grain (p.apvts, "grain", "GRAIN", u (u8"Quantité de granulizer. 50 % = le dosage du mode.")),
-      gsize (p.apvts, "gsize", "SIZE", u (u8"Taille des grains (multiplie celle du mode).")),
-      gdens (p.apvts, "gdens", "DENSITY", u (u8"Densité des grains (calée sur le tempo en BPM).")),
-      delayMs (p.apvts, "delayms", "TIME", u (u8"Temps de l'écho en millisecondes. AUTO = réglage de la substance.")),
-      freeze (p.apvts, "freeze", "FREEZE", u (u8"Gèle le tampon du granulizer : les grains tournent sur l'instant figé.")),
-      transpose (p.apvts, "transpose", "GAMME LIBRE", u (u8"Autorise les substances à changer la hauteur (et donc la gamme). Coupé par défaut.")),
+      dose (p.apvts, "dose", "DOSE"), trip (p.apvts, "trip", "TRIP"), mix (p.apvts, "mix", "MIX"),
+      output (p.apvts, "output", "OUTPUT"), width (p.apvts, "width", "WIDTH"), widthFreq (p.apvts, "widthFreq", "W. FREQ"),
+      overdose (p.apvts, "overdose", "OVERDOSE"), sobriety (p.apvts, "sobriety", u (u8"SOBRIÉTÉ")),
+      noLatency (p.apvts, "noLatency", "NO LATENCY"), autoGain (p.apvts, "autoGain", "AUTO GAIN"),
+      grain (p.apvts, "grain", "GRAIN"), gsize (p.apvts, "gsize", "SIZE"), gdens (p.apvts, "gdens", "DENSITY"),
+      delayMs (p.apvts, "delayms", "TIME"),
+      freeze (p.apvts, "freeze", "FREEZE"), transpose (p.apvts, "transpose", "GAMME LIBRE"),
       effects (p),
-      heat (p.apvts, "heat", "HEAT", u (u8"Chaleur : quantité de distorsion THERMAL (2 étages).")),
-      thermMove (p.apvts, "thermMove", "MOVE", u (u8"Mouvement : un LFO calé sur le tempo et l'enveloppe du son font bouger le drive et le filtre.")),
-      thermTone (p.apvts, "thermTone", "TONE", u (u8"Couleur de THERMAL : sombre à gauche, brillant à droite.")),
-      thermMix (p.apvts, "thermMix", "MIX", u (u8"Mélange de THERMAL.")),
-      thermType (p.apvts, "thermType", u (u8"Caractère : TUBE chaud, FUZZ carré, FOLD repliement, RECTIFY octave, BITS numérique, MELT qui coule."), 3),
-      thermRate (p.apvts, "thermRate", u (u8"Vitesse du mouvement, calée sur le tempo."), 3),
+      heat (p.apvts, "heat", "HEAT"), thermMove (p.apvts, "thermMove", "MOVE"), thermTone (p.apvts, "thermTone", "TONE"),
+      thermMix (p.apvts, "thermMix", "MIX"),
+      thermType (p.apvts, "thermType", 3), thermRate (p.apvts, "thermRate", 3),
       thermalView (p),
-      ottK (p.apvts, "ott", "DEPTH", u (u8"Compression multibande haut + bas (OTT de ravenn).")),
-      ottTime (p.apvts, "ottTime", "TIME", u (u8"Vitesse de l'OTT : à gauche nerveux, à droite lent.")),
-      ottLow (p.apvts, "ottLow", "LOW", u (u8"OTT sur les graves.")),
-      ottMid (p.apvts, "ottMid", "MID", u (u8"OTT sur les médiums.")),
-      ottHigh (p.apvts, "ottHigh", "HIGH", u (u8"OTT sur les aigus.")),
-      fatten (p.apvts, "fatten", "FATTEN", u (u8"Sausage Fattener : écrase et sature tout ensemble, plus gras, plus dense.")),
-      fatColor (p.apvts, "fatColor", "COLOR", u (u8"Couleur du Fattener : sombre et rond à gauche, brillant et mordant à droite.")),
-      tone (p.apvts, "tone", "TONE", u (u8"Bascule le spectre autour de 1 kHz : + plus brillant, - plus chaud.")),
-      toneLow (p.apvts, "toneLow", "LOW", u (u8"Low shelf à 100 Hz.")),
-      toneAir (p.apvts, "toneAir", "AIR", u (u8"High shelf à 12 kHz.")),
-      clip (p.apvts, "clip", "CLIPPER", u (u8"Pousse le son dans le clipper de ravenn.")),
-      clipKnee (p.apvts, "clipKnee", "KNEE", u (u8"Genou du clip SOFT : 0 presque dur, 100 très doux.")),
-      clipXLo (p.apvts, "clipXLo", "LOW | MID", u (u8"Coupure entre les bandes LOW et MID du clipper.")),
-      clipXHi (p.apvts, "clipXHi", "MID | HIGH", u (u8"Coupure entre les bandes MID et HIGH du clipper.")),
-      inK (p.apvts, "in", "IN", u (u8"Gain d'entrée (comme ravenn). Tout le reste réagit à ce que tu envoies.")),
-      clipShape (p.apvts, "clipShape", u (u8"HARD = net · SOFT = genou doux · TUBE = saturation à lampe")),
-      clipBand (p.apvts, "clipBand", u (u8"FULL = tout · LOW / MID / HIGH = clippe une seule bande")),
-      os (p.apvts, "os", u (u8"Suréchantillonnage de THERMAL / FATTENER / CLIPPER : moins d'aliasing, un peu de latence.")),
-      clipMS (p.apvts, "clipMS", "M/S", u (u8"Clippe le centre et les côtés séparément.")),
-      body (p.apvts, "body", "BODY", u (u8"La couleur de base de ravenn : bosse à 60 Hz et Side +1 dB.")),
-      link (p.apvts, "link", "LINK", u (u8"Relie IN et CLIPPER (comme ravenn) : tu montes l'un, l'autre descend d'autant. Le volume reste stable, seule la densité change.")),
+      ottK (p.apvts, "ott", "DEPTH"), ottTime (p.apvts, "ottTime", "TIME"), ottLow (p.apvts, "ottLow", "LOW"),
+      ottMid (p.apvts, "ottMid", "MID"), ottHigh (p.apvts, "ottHigh", "HIGH"),
+      fatten (p.apvts, "fatten", "FATTEN"), fatColor (p.apvts, "fatColor", "COLOR"),
+      tone (p.apvts, "tone", "TONE"), toneLow (p.apvts, "toneLow", "LOW"), toneAir (p.apvts, "toneAir", "AIR"),
+      clip (p.apvts, "clip", "CLIPPER"), clipKnee (p.apvts, "clipKnee", "KNEE"), clipXLo (p.apvts, "clipXLo", "LOW | MID"),
+      clipXHi (p.apvts, "clipXHi", "MID | HIGH"), inK (p.apvts, "in", "IN"),
+      clipShape (p.apvts, "clipShape"), clipBand (p.apvts, "clipBand"), os (p.apvts, "os"),
+      clipMS (p.apvts, "clipMS", "M/S"), body (p.apvts, "body", "BODY"), link (p.apvts, "link", "LINK"),
       clipMeter (p),
       layer2 (p, 2), layer3 (p, 3), tripView (p), browser (p)
 {
+    // préférences d'interface de cet ordinateur (look, looks perso, taille, langue)
+    appearance::load();
+    appearance::apply();
+    shownGen = appearance::generation();
+
     setLookAndFeel (&lnf);
     setWantsKeyboardFocus (true);
     ravenImg = ImageCache::getFromMemory (BinaryData::raven_png, BinaryData::raven_pngSize);
 
     for (auto* c : std::initializer_list<Component*> { &dose, &trip, &mix, &output, &width, &widthFreq, &overdose, &sobriety,
-                                                       &noLatency, &autoGain, &tripView, &layer2, &layer3 })
+                                                       &noLatency, &autoGain, &tripView, &layer2, &layer3, &help })
         addAndMakeVisible (c);
-    overdose.button.setColour (TextButton::buttonOnColourId, hui::danger);
 
-    // pages
+    // pages (même ordre qu'en 1.x : les ids du hub p<page>.<nom> restent identiques)
     for (auto* c : std::initializer_list<Component*> { &grain, &gsize, &gdens, &freeze, &transpose, &bpmBtn, &msBtn, &divisionBox, &delayMs, &effects })
         place (*c, 0);
     for (auto* c : std::initializer_list<Component*> { &heat, &thermMove, &thermTone, &thermMix, &thermType, &thermRate, &thermalView })
@@ -1338,8 +1016,6 @@ HitrEditor::HitrEditor (HitrProcessor& p)
         place (*c, 3);
 
     // BPM / MS
-    bpmBtn.setTooltip (u (u8"Effets temporels calés sur le tempo du projet."));
-    msBtn.setTooltip (u (u8"Effets temporels libres, écho réglé en millisecondes."));
     if (auto* prm = p.apvts.getParameter ("sync"))
         syncAtt = std::make_unique<ParameterAttachment> (*prm, [this] (float v)
         {
@@ -1350,34 +1026,30 @@ HitrEditor::HitrEditor (HitrProcessor& p)
     bpmBtn.onClick = [this] { syncAtt->setValueAsCompleteGesture (1.0f); };
     msBtn.onClick  = [this] { syncAtt->setValueAsCompleteGesture (0.0f); };
     divisionBox.addItemList (HitrProcessor::divisionNames(), 1);
-    divisionBox.setTooltip (u (u8"Division de l'écho. AUTO = la plus proche du réglage de la substance."));
     divisionAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "division", divisionBox);
 
-    // header
-    presetNameBtn.setTooltip (u (u8"Ouvre la page des presets"));
+    // en-tête
     presetNameBtn.onClick = [this] { showPresetBrowser (! browser.isVisible()); };
     prevBtn.onClick = [this] { proc.undo.beginNewTransaction ("Preset"); proc.presets.previous(); proc.undo.beginNewTransaction(); };
     nextBtn.onClick = [this] { proc.undo.beginNewTransaction ("Preset"); proc.presets.next(); proc.undo.beginNewTransaction(); };
-    saveBtn.setTooltip (u (u8"Sauvegarde le réglage actuel en preset"));
     saveBtn.onClick = [this] { savePreset(); };
     for (int i = 0; i < 4; ++i)
     {
         auto* b = slotBtns.add (new TextButton (String::charToString ((juce_wchar) ('A' + i))));
-        b->setTooltip (u (u8"Slots de comparaison A / B / C / D : chaque slot garde ses propres réglages."));
+        b->getProperties().set ("keepCase", true);
         b->onClick = [this, i] { proc.selectSlot (i); };
         addAndMakeVisible (b);
     }
     copyBtn.setButtonText (u (u8"→"));
-    copyBtn.setTooltip (u (u8"Copie le slot actuel vers un autre slot (ou tous)."));
     copyBtn.onClick = [this]
     {
         const int cur = proc.getABSlot();
         PopupMenu m;
-        m.addSectionHeader (u (u8"Copier ") + String::charToString ((juce_wchar) ('A' + cur)) + u (u8" vers…"));
+        m.addSectionHeader (tr ("slot.copyFrom").replace ("%1", String::charToString ((juce_wchar) ('A' + cur))));
         for (int i = 0; i < 4; ++i)
-            if (i != cur) m.addItem (i + 1, String::charToString ((juce_wchar) ('A' + i)) + (proc.slotHasState (i) ? u (u8"  (remplace)") : String()));
+            if (i != cur) m.addItem (i + 1, String::charToString ((juce_wchar) ('A' + i)) + (proc.slotHasState (i) ? "  (" + tr ("slot.replaces") + ")" : String()));
         m.addSeparator();
-        m.addItem (10, u (u8"Tous les autres slots"));
+        m.addItem (10, tr ("slot.allOthers"));
         Component::SafePointer<HitrEditor> safe (this);
         m.showMenuAsync (PopupMenu::Options().withTargetComponent (&copyBtn), [safe, cur] (int r)
         {
@@ -1386,25 +1058,23 @@ HitrEditor::HitrEditor (HitrProcessor& p)
             else safe->proc.copySlotTo (r - 1);
         });
     };
-    undoBtn.setTooltip (u (u8"Annuler (Ctrl+Z)"));
-    redoBtn.setTooltip (u (u8"Rétablir (Ctrl+Y)"));
+    undoBtn.getProperties().set ("icon", "undo");
+    redoBtn.getProperties().set ("icon", "redo");
     undoBtn.onClick = [this] { proc.undo.undo(); };
     redoBtn.onClick = [this] { proc.undo.redo(); };
-    randomBtn.setButtonText ("RANDOM");
-    randomBtn.setTooltip (u (u8"Tire au sort substances, mélange, dose, granulizer, THERMAL, FATTENER, OTT et TONE. Ne touche pas au temps (BPM/MS, divisions, écho, TRIP) ni à la sortie."));
     randomBtn.onClick = [this] { proc.randomize(); };
-    resetBtn.setTooltip (u (u8"Remet TOUS les réglages par défaut (SOBRIÉTÉ et latence gardées). Annulable avec UNDO."));
     resetBtn.onClick = [this] { proc.resetAll(); };
-    pageResetBtn.setTooltip (u (u8"Remet par défaut uniquement les réglages de cet onglet. Annulable avec UNDO."));
     pageResetBtn.onClick = [this] { proc.resetPage (page); };
+    lookBtn.onClick = [this] { showAppearance (! appearancePanel.isVisible()); };
     addAndMakeVisible (pageResetBtn);
-    for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn })
+    for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn, &lookBtn })
         addAndMakeVisible (b);
 
-    const char* tabNames[4] = { "TRIP", "THERMAL", "DYNAMICS", "CLIPPER" };
     for (int i = 0; i < 4; ++i)
     {
-        auto* t = tabs.add (new TextButton (tabNames[i]));
+        static const char* stable[4] = { "TRIP", "THERMAL", "DYNAMICS", "CLIPPER" };
+        auto* t = tabs.add (new TextButton (stable[i]));
+        t->setName (stable[i]);
         t->getProperties().set ("tab", true);
         t->onClick = [this, i] { setPage (i); };
         addAndMakeVisible (t);
@@ -1428,37 +1098,60 @@ HitrEditor::HitrEditor (HitrProcessor& p)
         if (proc.presets.remove (proc.presets.getCurrent())) refreshPresets();
     };
 
+    addChildComponent (appearancePanel);
+    appearancePanel.onClose = [this] { showAppearance (false); };
+    appearancePanel.onAppearanceChanged = [this] { shownGen = appearance::generation(); applyColours(); applyLanguage(); };
+    appearancePanel.onSize = [this] (int pct) { setUiSize (pct); };
+
+    addMouseListener (this, true);   // ligne d'aide : survol de n'importe quel contrôle
+
     syncAtt->sendInitialUpdate();
     setResizable (true, true);
     setResizeLimits ((int) (baseW * 0.7f), (int) (baseH * 0.7f), (int) (baseW * 1.6f), (int) (baseH * 1.6f));
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (baseW / baseH);
     setupSkin();
-    const auto ws = skin.windowSize ((int) baseW, (int) baseH);
+    applyLanguage();
+    // taille : celle de la skin du hub si elle en fixe une, sinon celle choisie dans "apparence"
+    const int pct = appearance::prefs().sizePercent > 0 ? appearance::prefs().sizePercent : 100;
+    const auto ws = skin.windowSize (roundToInt (baseW * (float) pct / 100.f), roundToInt (baseH * (float) pct / 100.f));
     setSize (ws.getWidth(), ws.getHeight());
     setPage (0);
     refreshPresets();
-    applyModeColours();
+    applyColours();
     startTimerHz (20);
 }
 
-HitrEditor::~HitrEditor() { setLookAndFeel (nullptr); }
+HitrEditor::~HitrEditor()
+{
+    stopTimer();
+    removeMouseListener (this);
+    setLookAndFeel (nullptr);
+}
 
 //==============================================================================
 // Ecosysteme : couleurs, police, taille, et position / visibilite / nom de chaque controle.
+// Ids identiques a 1.x (tab.N, slot.N, header.0..9, tile.N, layer2/3, tripview, p<page>.<id>) : les skins
+// enregistrees restent valables. Nouveaux : header.look, footer.help.
 void HitrEditor::setupSkin()
 {
-   #define HITR_ADD(n, argb, label, group) skin.addColour (#n, String::fromUTF8 (label), Colour ((uint32) argb), String::fromUTF8 (group));
+   #define HITR_ADD(n, label, group) skin.addColour (#n, String::fromUTF8 (label), venom::n, String::fromUTF8 (group));
     HITR_COLOURS (HITR_ADD)
    #undef HITR_ADD
     skin.addFont ("main", "Police");
 
     for (int i = 0; i < tabs.size(); ++i)
-        skin.registerControl (*tabs[i], "tab." + String (i), {}, "Onglets");
+        skin.registerControl (*tabs[i], "tab." + String (i), tabs[i]->getName(), "Onglets");
     for (int i = 0; i < slotBtns.size(); ++i)
         skin.registerControl (*slotBtns[i], "slot." + String (i), {}, String::fromUTF8 ("En-tête"));
     int n = 0;
+    const char* headerLabels[] = { "<", ">", "Preset", "Save", "Copy", "Undo", "Redo", "Random", "Reset", "Reset page" };
     for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn, &pageResetBtn })
-        skin.registerControl (*b, "header." + String (n++), {}, String::fromUTF8 ("En-tête"));
+    {
+        skin.registerControl (*b, "header." + String (n), headerLabels[n], String::fromUTF8 ("En-tête"));
+        ++n;
+    }
+    skin.registerControl (lookBtn, "header.look", "Look", String::fromUTF8 ("En-tête"));
+    skin.registerControl (help, "footer.help", "Aide", "Pied", eco::canMove | eco::canHide);
     for (int i = 0; i < tiles.size(); ++i)
         skin.registerControl (*tiles[i], "tile." + String (i), "Substance " + String (i + 1), "Substances", eco::canMove | eco::canHide);
     skin.registerControl (layer2, "layer2", "Couche 2", "Substances", eco::canMove | eco::canHide);
@@ -1473,24 +1166,90 @@ void HitrEditor::setupSkin()
         key = key.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
         auto id = "p" + String (pg) + "." + key;
         if (const int k = used[id]++; k > 0) id << "-" << k;
-        const auto group = isPositiveAndBelow (pg, tabs.size()) ? tabs[pg]->getButtonText() : "Page " + String (pg + 1);
+        const auto group = isPositiveAndBelow (pg, tabs.size()) ? tabs[pg]->getName() : "Page " + String (pg + 1);
         const bool hasText = dynamic_cast<Button*> (c) != nullptr || dynamic_cast<Label*> (c) != nullptr;
         skin.registerControl (*c, id, {}, group, hasText ? eco::allFlags : (eco::canMove | eco::canHide));
     }
 
     skin.onChange = [this]
     {
-       #define HITR_SET(n, argb, label, group) hui::n = skin.colour (#n);
-        HITR_COLOURS (HITR_SET)
-       #undef HITR_SET
-        hui::fontFamily = skin.fontFamily();
-        hui::fontScale = skin.fontScale();
-        lnf.refreshColours();
-        sendLookAndFeelChange();
-        rebuildBackground();
-        repaint();
+        venom::fontFamily = skin.fontFamily();
+        venom::fontScale = skin.fontScale();
+        applyColours();
     };
     skin.attach (*this);
+}
+
+// look VENOM (12 looks ou look perso), puis seulement les couleurs que la skin du hub fixe
+void HitrEditor::applyColours()
+{
+    appearance::applyLookColours();
+   #define HITR_SET(n, label, group) if (skin.hasColour (#n)) venom::n = skin.colour (#n);
+    HITR_COLOURS (HITR_SET)
+   #undef HITR_SET
+    lnf.applyColours();
+    applyModeColours();
+    browser.refresh();
+    appearancePanel.refresh();
+    sendLookAndFeelChange();
+    repaint();
+}
+
+void HitrEditor::applyLanguage()
+{
+    help.idleText = tr ("help.idle");
+    help.clear();
+    struct KT { venom::Knob* k; const char* key; };
+    const KT knobs[] = { { &dose, "k.dose" }, { &trip, "k.trip" }, { &mix, "k.mix" }, { &output, "k.output" }, { &width, "k.width" },
+                         { &widthFreq, "k.widthFreq" }, { &grain, "k.grain" }, { &gsize, "k.gsize" }, { &gdens, "k.gdens" },
+                         { &delayMs, "k.delayms" }, { &heat, "k.heat" }, { &thermMove, "k.thermMove" }, { &thermTone, "k.thermTone" },
+                         { &thermMix, "k.thermMix" }, { &ottK, "k.ott" }, { &ottTime, "k.ottTime" }, { &ottLow, "k.ottLow" },
+                         { &ottMid, "k.ottMid" }, { &ottHigh, "k.ottHigh" }, { &fatten, "k.fatten" }, { &fatColor, "k.fatColor" },
+                         { &tone, "k.tone" }, { &toneLow, "k.toneLow" }, { &toneAir, "k.toneAir" }, { &clip, "k.clip" },
+                         { &clipKnee, "k.clipKnee" }, { &clipXLo, "k.clipXLo" }, { &clipXHi, "k.clipXHi" }, { &inK, "k.in" } };
+    for (auto& k : knobs) k.k->setTexts (tr (k.key), tr ((String (k.key) + ".tip").toRawUTF8()));
+    struct PT { venom::Pill* p; const char* key; };
+    const PT pills[] = { { &overdose, "p.overdose" }, { &sobriety, "p.sobriety" }, { &noLatency, "p.noLatency" }, { &autoGain, "p.autoGain" },
+                         { &freeze, "p.freeze" }, { &transpose, "p.transpose" }, { &clipMS, "p.clipMS" }, { &body, "p.body" }, { &link, "p.link" } };
+    for (auto& p : pills) p.p->setTexts (tr (p.key), tr ((String (p.key) + ".tip").toRawUTF8()));
+    struct ST { venom::Segmented* s; const char* key; };
+    const ST segs[] = { { &thermType, "s.thermType" }, { &thermRate, "s.thermRate" }, { &clipShape, "s.clipShape" },
+                        { &clipBand, "s.clipBand" }, { &os, "s.os" } };
+    for (auto& s : segs) s.s->setTip (tr ((String (s.key) + ".tip").toRawUTF8()), tr (s.key));
+
+    bpmBtn.setTooltip (tr ("bpm.tip"));
+    msBtn.setTooltip (tr ("ms.tip"));
+    divisionBox.setTooltip (tr ("division.tip"));
+    divisionBox.getProperties().set ("title", tr ("division"));
+    presetNameBtn.setTooltip (tr ("preset.open.tip"));
+    presetNameBtn.getProperties().set ("title", "preset");
+    prevBtn.setTooltip (tr ("preset.prev.tip"));
+    nextBtn.setTooltip (tr ("preset.next.tip"));
+    saveBtn.setButtonText (tr ("save"));
+    saveBtn.setTooltip (tr ("preset.save.tip"));
+    for (auto* b : slotBtns) { b->setTooltip (tr ("slot.tip")); b->getProperties().set ("title", tr ("slot")); }
+    copyBtn.setTooltip (tr ("slot.copy.tip"));
+    copyBtn.getProperties().set ("title", tr ("slot.copy"));
+    undoBtn.setTooltip (tr ("undo.tip"));
+    undoBtn.getProperties().set ("title", tr ("undo"));
+    redoBtn.setTooltip (tr ("redo.tip"));
+    redoBtn.getProperties().set ("title", tr ("redo"));
+    randomBtn.setButtonText (tr ("random"));
+    randomBtn.setTooltip (tr ("random.tip"));
+    resetBtn.setButtonText (tr ("reset"));
+    resetBtn.setTooltip (tr ("reset.tip"));
+    pageResetBtn.setButtonText (tr ("reset"));
+    pageResetBtn.setTooltip (tr ("reset.page.tip"));
+    lookBtn.setButtonText (tr ("look"));
+    lookBtn.setTooltip (tr ("look.tip"));
+    for (int i = 0; i < tabs.size(); ++i) tabs[i]->setButtonText (tr (("tab." + String (i)).toRawUTF8()));
+    for (auto* t : tiles) { t->setTooltip (i18n::modeName (t->index) + "  ·  " + tr ("tile.tip")); t->getProperties().set ("title", i18n::modeName (t->index)); }
+    layer2.applyLanguage();
+    layer3.applyLanguage();
+    browser.refresh();
+    appearancePanel.refresh();
+    setPage (page);   // titres des sections
+    skin.applyLayout();   // un nom donné dans le hub reste prioritaire sur la traduction
 }
 
 void HitrEditor::place (Component& c, int pg)
@@ -1511,11 +1270,12 @@ void HitrEditor::setPage (int pg)
         c->setVisible (vis);
     }
     for (int i = 0; i < tabs.size(); ++i) tabs[i]->setToggleState (i == page, dontSendNotification);
-    static const char* titles[4][4] = { { "GRANULIZER", "TEMPS", "EFFETS SUR LE SON", "" },
-                                        { "THERMAL", "", "", "" },
-                                        { "OTT", "SAUSAGE FATTENER", "TONE", "" },
-                                        { "CLIPPER", "", "", "" } };
-    for (int i = 0; i < 4; ++i) sectionNames[(size_t) i] = titles[pg][i];
+    static const char* titles[4][3] = { { "sec.granulizer", "sec.time", "sec.effects" },
+                                        { "", "", "" },          // une seule section : le titre du panneau suffit
+                                        { "sec.ott", "sec.fattener", "sec.tone" },
+                                        { "", "", "" } };
+    for (int i = 0; i < 3; ++i) sectionNames[(size_t) i] = *titles[pg][i] != 0 ? tr (titles[pg][i]) : String();
+    sectionNames[3] = {};
     resized();
     repaint();
 }
@@ -1524,11 +1284,33 @@ void HitrEditor::showPresetBrowser (bool show)
 {
     if (show)
     {
+        showAppearance (false);
         browser.refresh();
-        browser.setBounds (getLocalBounds().withTrimmedTop (roundToInt (70.f * (float) getWidth() / baseW)));
+        browser.setBounds (getLocalBounds().withTrimmedTop (header.getBottom()));
         browser.toFront (false);
     }
     browser.setVisible (show);
+}
+
+void HitrEditor::showAppearance (bool show)
+{
+    if (show)
+    {
+        showPresetBrowser (false);
+        appearancePanel.shownSize = roundToInt ((float) getWidth() / baseW * 100.f);
+        appearancePanel.refresh();
+        appearancePanel.setBounds (getLocalBounds().withTrimmedTop (header.getBottom()));
+        appearancePanel.toFront (false);
+    }
+    appearancePanel.setVisible (show);
+    lookBtn.setToggleState (show, dontSendNotification);
+}
+
+void HitrEditor::setUiSize (int percent)
+{
+    setSize (roundToInt (baseW * (float) percent / 100.f), roundToInt (baseH * (float) percent / 100.f));
+    appearancePanel.shownSize = percent;
+    appearancePanel.refresh();
 }
 
 void HitrEditor::setMode (int idx)
@@ -1545,7 +1327,45 @@ bool HitrEditor::keyPressed (const KeyPress& k)
     const auto mods = k.getModifiers();
     if (mods.isCommandDown() && k.getKeyCode() == 'Z' && ! mods.isShiftDown()) { proc.undo.undo(); return true; }
     if (mods.isCommandDown() && (k.getKeyCode() == 'Y' || (k.getKeyCode() == 'Z' && mods.isShiftDown()))) { proc.undo.redo(); return true; }
+    if (k == KeyPress::escapeKey && (browser.isVisible() || appearancePanel.isVisible()))
+    {
+        showPresetBrowser (false);
+        showAppearance (false);
+        return true;
+    }
     return false;
+}
+
+// ligne d'aide : nom, valeur et explication du contrôle survolé
+void HitrEditor::mouseMove (const MouseEvent& e)
+{
+    // potard : nom + valeur + explication (le curseur interne est lui-même une bulle d'aide, il passe après)
+    auto* k = dynamic_cast<venom::Knob*> (e.eventComponent);
+    if (k == nullptr && e.eventComponent != nullptr) k = e.eventComponent->findParentComponentOfClass<venom::Knob>();
+    if (k != nullptr)
+    {
+        help.show (k->title, k->slider.getTextFromValue (k->slider.getValue()), k->slider.getTooltip());
+        return;
+    }
+    for (auto* c = e.eventComponent; c != nullptr && c != this; c = c->getParentComponent())
+    {
+        if (auto* tc = dynamic_cast<SettableTooltipClient*> (c))
+        {
+            const auto tip = tc->getTooltip();
+            if (tip.isEmpty()) continue;
+            String title = c->getProperties()["title"].toString();
+            if (title.isEmpty())
+                if (auto* b = dynamic_cast<Button*> (c)) title = b->getButtonText();
+            help.show (title, {}, tip);
+            return;
+        }
+    }
+    help.clear();
+}
+
+void HitrEditor::mouseExit (const MouseEvent& e)
+{
+    if (e.eventComponent == this) help.clear();
 }
 
 void HitrEditor::refreshPresets()
@@ -1557,10 +1377,10 @@ void HitrEditor::refreshPresets()
 
 void HitrEditor::savePreset()
 {
-    auto* w = new AlertWindow (u (u8"Sauvegarder le preset"), u (u8"Nom du preset :"), MessageBoxIconType::NoIcon, this);
+    auto* w = new AlertWindow (tr ("preset.save.title"), tr ("preset.save.prompt"), MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", proc.presets.isFactory (proc.presets.getCurrent()) ? String() : proc.presets.getCurrent());
-    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-    w->addButton ("Annuler", 0, KeyPress (KeyPress::escapeKey));
+    w->addButton (tr ("ok"), 1, KeyPress (KeyPress::returnKey));
+    w->addButton (tr ("cancel"), 0, KeyPress (KeyPress::escapeKey));
     Component::SafePointer<HitrEditor> safe (this);
     w->enterModalState (true, ModalCallbackFunction::create ([safe, w] (int result)
     {
@@ -1572,8 +1392,7 @@ void HitrEditor::savePreset()
 
 void HitrEditor::importPresets()
 {
-    chooser = std::make_unique<FileChooser> (u (u8"Importer des presets h.i.t.r"),
-                                             File::getSpecialLocation (File::userHomeDirectory), "*.preset");
+    chooser = std::make_unique<FileChooser> (tr ("presets.import.title"), File::getSpecialLocation (File::userHomeDirectory), "*.preset");
     Component::SafePointer<HitrEditor> safe (this);
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems,
                           [safe] (const FileChooser& fc)
@@ -1586,7 +1405,7 @@ void HitrEditor::importPresets()
 
 void HitrEditor::exportPreset()
 {
-    chooser = std::make_unique<FileChooser> (u (u8"Exporter le preset"),
+    chooser = std::make_unique<FileChooser> (tr ("presets.export.title"),
                                              File::getSpecialLocation (File::userDocumentsDirectory)
                                                  .getChildFile (File::createLegalFileName (proc.presets.getCurrent()) + ".preset"),
                                              "*.preset");
@@ -1603,6 +1422,13 @@ void HitrEditor::exportPreset()
 void HitrEditor::timerCallback()
 {
     pulse += 0.05;
+    // une autre instance a changé le look ou la langue
+    if (appearance::generation() != shownGen)
+    {
+        shownGen = appearance::generation();
+        applyColours();
+        applyLanguage();
+    }
     if (currentModeIndex (proc) != shownMode) applyModeColours();
     for (int i = 0; i < tiles.size(); ++i)
     {
@@ -1632,45 +1458,54 @@ void HitrEditor::timerCallback()
 
     const bool noLat = param (proc, "noLatency") > 0.5f;
     os.setEnabled (! noLat);
-    os.setAlpha (noLat ? 0.35f : 1.f);
+    os.setAlpha (noLat ? 0.45f : 1.f);
+
+    // valeur dans la ligne d'aide pendant un réglage
+    for (auto* c : getChildren())
+        if (auto* k = dynamic_cast<venom::Knob*> (c); k != nullptr && k->isVisible() && k->slider.isMouseButtonDown())
+            help.show (k->title, k->slider.getTextFromValue (k->slider.getValue()), k->slider.getTooltip());
 
     const bool sync = param (proc, "sync") > 0.5f;
-    const String info = "AG " + String (proc.autoGainDb.load(), 1) + " dB\nLAT " + String ((double) proc.latencyShown.load() * 1000.0 / jmax (1.0, proc.getSampleRate()), 1) + " ms";
-    const String timeTxt = (sync ? String (proc.hostBpm.load(), 1) + " BPM  ·  " : String ("LIBRE  ·  ")) + String (roundToInt (proc.delayMsShown.load())) + " ms";
+    const String info = "ag " + String (proc.autoGainDb.load(), 1) + " db\nlat " + String ((double) proc.latencyShown.load() * 1000.0 / jmax (1.0, proc.getSampleRate()), 1) + " ms";
+    const String timeTxt = (sync ? String (proc.hostBpm.load(), 1) + " bpm  ·  " : venom::lower (tr ("time.free")) + "  ·  ") + String (roundToInt (proc.delayMsShown.load())) + " ms";
     const bool od = param (proc, "overdose") > 0.5f, sober = param (proc, "sobriety") > 0.5f;
-    if (info != shownInfo || timeTxt != shownTimeText || od != shownOverdose || sober != shownSober || od)
+    if (info != shownInfo || timeTxt != shownTimeText || od != shownOverdose || sober != shownSober)
     {
         shownInfo = info; shownTimeText = timeTxt; shownOverdose = od; shownSober = sober;
         repaint();
     }
+    else if (od)   // bord rouge qui bat : seulement les bords
+    {
+        const int b = 16;
+        repaint (0, 0, getWidth(), b); repaint (0, getHeight() - b, getWidth(), b);
+        repaint (0, 0, b, getHeight()); repaint (getWidth() - b, 0, b, getHeight());
+    }
+    // animation discrète : le point du TRIP VIEW respire avec le niveau de sortie
+    const float lv = jmin (1.f, proc.outputLevel.load() * 4.f);
+    if (std::abs (lv - shownLevel) > 0.02f)
+    {
+        shownLevel += (lv - shownLevel) * 0.5f;
+        repaint (tripPanel.withHeight (roundToInt (40.f * (float) getWidth() / baseW)).withWidth (roundToInt (60.f * (float) getWidth() / baseW)));
+    }
 }
 
+// couleurs hybrides : le look structure l'interface ; la substance colore DOSE, les tuiles, les couches, le TRIP VIEW
 void HitrEditor::applyModeColours()
 {
     shownMode = currentModeIndex (proc);
-    const auto& m = modes()[(size_t) shownMode];
-    const Colour c1 (m.c1), c2 (m.c2), c3 (m.c3);
-    const Colour c2v = c2.getPerceivedBrightness() < 0.25f ? c3 : c2;
-    lnf.accent = c1;
-    browser.accent = c1;
-    dose.setColour (c1);
-    for (auto* k : { &trip, &grain, &gdens, &ottTime, &fatColor, &toneLow, &clipXLo, &thermTone }) k->setColour (c2v);
-    for (auto* k : { &mix, &gsize, &ottLow, &ottMid, &ottHigh, &toneAir, &clipXHi, &thermMix }) k->setColour (c3);
-    for (auto* k : { &output, &width, &widthFreq, &delayMs, &ottK, &tone, &clipKnee }) k->setColour (c1.withRotatedHue (0.06f));
-    heat.setColour (Colour (0xffff6a00));
-    thermMove.setColour (Colour (0xffffb000));
-    fatten.setColour (Colour (0xffff4f7a));
-    clip.setColour (hui::danger);
-    for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn, &pageResetBtn, &bpmBtn, &msBtn })
-        b->setColour (TextButton::buttonOnColourId, c1);
-    inK.setColour (c1.withRotatedHue (0.06f));
+    const Colour c1 (modes()[(size_t) shownMode].c1);
+    const auto acc = venom::accent;
+    for (auto* c : getChildren())
+        if (auto* k = dynamic_cast<venom::Knob*> (c)) k->setAccent (acc);
+    dose.setAccent (c1);
+    for (auto* b : { &prevBtn, &nextBtn, &presetNameBtn, &saveBtn, &copyBtn, &undoBtn, &redoBtn, &randomBtn, &resetBtn, &pageResetBtn, &bpmBtn, &msBtn, &lookBtn })
+        b->setColour (TextButton::buttonOnColourId, acc);
     for (auto* b : { &freeze.button, &transpose.button, &noLatency.button, &autoGain.button, &clipMS.button, &body.button, &sobriety.button, &link.button })
-        b->setColour (TextButton::buttonOnColourId, c1);
-    for (auto* s : { &thermType, &thermRate }) s->setColour (Colour (0xffff6a00));
-    for (auto* s : { &clipShape, &clipBand, &os }) s->setColour (c1);
-    for (auto* b : slotBtns) b->setColour (TextButton::buttonOnColourId, c1);
-    for (auto* t : tabs) t->setColour (TextButton::buttonOnColourId, c1);
-    browser.refresh();
+        b->setColour (TextButton::buttonOnColourId, acc);
+    overdose.button.setColour (TextButton::buttonOnColourId, venom::danger);
+    for (auto* s : { &thermType, &thermRate, &clipShape, &clipBand, &os }) s->setAccent (acc);
+    for (auto* b : slotBtns) b->setColour (TextButton::buttonOnColourId, acc);
+    for (auto* t : tabs) t->setColour (TextButton::buttonOnColourId, acc);
     rebuildBackground();
     repaint();
 }
@@ -1678,68 +1513,22 @@ void HitrEditor::applyModeColours()
 void HitrEditor::rebuildBackground()
 {
     if (getWidth() <= 0) return;
-    const auto& m = modes()[(size_t) jmax (0, shownMode)];
-    const Colour c1 (m.c1), c2 (m.c2), c3 (m.c3);
+    const Colour c1 (modes()[(size_t) jmax (0, shownMode)].c1);
     // rendu aux pixels physiques de l'écran (Retina / 4K) : jamais flou
     background = Image (Image::ARGB, jmax (1, roundToInt ((float) getWidth() * bgScale)), jmax (1, roundToInt ((float) getHeight() * bgScale)), true);
     Graphics g (background);
     g.addTransform (AffineTransform::scale (bgScale));
     auto b = getLocalBounds().toFloat();
-    const float sx = b.getWidth() / baseW;
-    g.fillAll (hui::bg);
-    // grosses nappes de couleur floues : le verre des panneaux les laisse deviner
-    Random rng (shownMode * 7 + 3);
-    for (int i = 0; i < 9; ++i)
-    {
-        const Colour c = i % 3 == 0 ? c1 : (i % 3 == 1 ? c2 : c3);
-        glowBlob (g, c.withAlpha (0.16f), rng.nextFloat() * b.getWidth(), rng.nextFloat() * b.getHeight(), (220.f + rng.nextFloat() * 260.f) * sx);
-    }
-    const float horizon = b.getHeight() * 0.42f, vx = b.getCentreX();
-    for (int i = -24; i <= 24; ++i)
-    {
-        g.setColour (c1.withAlpha (0.05f));
-        g.drawLine (vx, horizon, vx + (float) i * b.getWidth() * 0.12f, b.getBottom(), 1.f);
-    }
-    for (int i = 1; i < 16; ++i)
-    {
-        const float z = (float) i / 16.f;
-        g.setColour (c1.withAlpha (0.02f + 0.04f * z));
-        g.drawHorizontalLine ((int) (horizon + (b.getBottom() - horizon) * z * z), 0.f, b.getWidth());
-    }
-    for (int i = 0; i < 200; ++i)
-    {
-        g.setColour (Colours::white.withAlpha (rng.nextFloat() * 0.25f));
-        const float s = rng.nextFloat() * 1.6f + 0.4f;
-        g.fillEllipse (rng.nextFloat() * b.getWidth(), rng.nextFloat() * b.getHeight(), s, s);
-    }
-}
-
-void HitrEditor::drawPanel (Graphics& g, Rectangle<int> r, const String& title, Colour c) const
-{
-    drawGlassPanel (g, r, title, c, (float) getWidth() / baseW);
-}
-
-void HitrEditor::drawSection (Graphics& g, Rectangle<int> r, const String& title, Colour c) const
-{
-    if (r.isEmpty() || title.isEmpty()) return;
-    const float s = (float) getWidth() / baseW;
-    auto rf = r.toFloat();
-    g.setColour (Colours::black.withAlpha (0.35f));
-    g.fillRoundedRectangle (rf, 7.f * s);
-    g.setColour (Colours::white.withAlpha (0.05f));
-    g.drawRoundedRectangle (rf, 7.f * s, 1.f);
-    g.setColour (c);
-    g.fillRoundedRectangle (rf.getX() + 10.f * s, rf.getY() + 9.f * s, 3.f * s, 11.f * s, 1.5f);
-    g.setColour (hui::text.withAlpha (0.85f));
-    g.setFont (hui::font (10.5f * s, true, 0.22f));
-    g.drawText (title, rf.withTrimmedLeft (19.f * s).withHeight (28.f * s), Justification::centredLeft);
+    const float s = b.getWidth() / baseW;
+    venom::drawBackground (g, b, { b.getCentreX(), b.getHeight() * 0.46f }, s);
+    // halo très discret de la substance derrière le TRIP VIEW (couleurs hybrides, pas d'arc-en-ciel)
+    glowBlob (g, c1.withAlpha (0.07f), (float) tripPanel.getCentreX(), (float) tripPanel.getCentreY(), 520.f * s);
 }
 
 void HitrEditor::paint (Graphics& g)
 {
     const auto& m = modes()[(size_t) jmax (0, shownMode)];
-    const Colour c1 (m.c1), c2 (m.c2), c3 (m.c3);
-    const Colour c2v = c2.getPerceivedBrightness() < 0.25f ? c3 : c2;
+    const Colour c1 (m.c1), c2 (m.c2);
     const float sx = (float) getWidth() / baseW;
     const bool od = param (proc, "overdose") > 0.5f;
 
@@ -1751,27 +1540,23 @@ void HitrEditor::paint (Graphics& g)
     }
     if (background.isValid())
         g.drawImageTransformed (background, AffineTransform::scale (1.f / bgScale));
-    else g.fillAll (hui::bg);
+    else g.fillAll (venom::bg);
 
-    // header
+    // en-tête
     auto h = header.toFloat();
-    g.setGradientFill (ColourGradient (Colour (0xff0d121b).withAlpha (0.96f), h.getX(), h.getY(), Colour (0xff040508).withAlpha (0.96f), h.getX(), h.getBottom(), false));
+    g.setColour (venom::bg.withAlpha (0.92f));
     g.fillRect (h);
-    g.setGradientFill (ColourGradient (Colours::black.withAlpha (0.6f), h.getX(), h.getBottom(), Colours::transparentBlack, h.getX(), h.getBottom() + 12.f, false));
-    g.fillRect (h.withY (h.getBottom()).withHeight (12.f));
-    const Colour line = od ? hui::danger : c1;
-    g.setGradientFill (ColourGradient (line.withAlpha (0.f), h.getX(), 0, line.withAlpha (0.8f), h.getCentreX(), 0, true));
+    g.setColour (venom::edge.withAlpha (0.8f));
     g.fillRect (h.removeFromBottom (1.f));
 
-    // LOGO : le corbeau de ravenn, redimensionné à la taille exacte des pixels de l'écran
-    // (calé sur un pixel physique entier, aucun rééchantillonnage au dessin : net, jamais pixellisé)
-    float tx = 18.f * sx;
+    // LOGO : le corbeau de ravenn, à la taille exacte des pixels de l'écran (net, jamais pixellisé)
+    float tx = (float) logoArea.getX();
     if (ravenImg.isValid())
     {
-        const float rh = (float) header.getHeight() * 1.0f;
+        const float rh = (float) logoArea.getHeight() * 0.92f;
         const float rw = rh * (float) ravenImg.getWidth() / (float) ravenImg.getHeight();
         const int tw = jmax (1, roundToInt (rw * px)), th = jmax (1, roundToInt (rh * px));
-        const Rectangle<float> box (std::round (8.f * sx * px) / px, std::round (((float) header.getCentreY() - rh * 0.5f) * px) / px,
+        const Rectangle<float> box (std::round ((float) logoArea.getX() * px) / px, std::round (((float) logoArea.getCentreY() - rh * 0.5f) * px) / px,
                                     (float) tw / px, (float) th / px);
         if (ravenCrisp.getWidth() != tw || ravenCrisp.getHeight() != th)
         {
@@ -1783,85 +1568,78 @@ void HitrEditor::paint (Graphics& g)
             for (int y = 0; y < th; ++y)
                 for (int x = 0; x < tw; ++x)
                 {
-                    // contraste doux (courbe en S) : les plumes ressortent, l'anticrénelage reste (pas d'escalier)
                     const float a = jlimit (0.f, 1.f, (bd.getPixelColour (x, y).getFloatAlpha() - 0.03f) / 0.55f);
                     bd.setPixelColour (x, y, Colours::white.withAlpha (a * a * (3.f - 2.f * a)));
                 }
         }
-        glowBlob (g, (od ? hui::danger : c1).withAlpha (0.28f), box.getCentreX(), box.getCentreY(), box.getHeight() * 0.7f);
         g.drawImageTransformed (ravenCrisp, AffineTransform::scale (1.f / px).translated (box.getX(), box.getY()));
-        tx = box.getRight() + 6.f * sx;
+        tx = box.getRight() + 8.f * sx;
     }
-    const Rectangle<float> titleR (tx, (float) header.getCentreY() - 24.f * sx, 150.f * sx, 32.f * sx);
-    g.setFont (hui::font (30.f * sx, true, 0.04f));
-    g.setColour (Colours::black.withAlpha (0.7f));
-    g.drawText ("h.i.t.r", titleR.translated (0.f, 2.f), Justification::bottomLeft);
-    g.setGradientFill (ColourGradient (Colours::white, titleR.getX(), titleR.getY(), c1.interpolatedWith (Colours::white, 0.35f), titleR.getRight(), titleR.getBottom(), false));
-    g.drawText ("h.i.t.r", titleR, Justification::bottomLeft);
-    // version, bien visible
     {
+        const Rectangle<float> titleR (tx, (float) logoArea.getY() + 8.f * sx, (float) logoArea.getRight() - tx, 26.f * sx);
+        g.setColour (venom::text);
+        g.setFont (venom::font (26.f * sx));
+        g.drawText ("h.i.t.r", titleR, Justification::bottomLeft);
         const String ver = "v" + String (JucePlugin_VersionString);
-        const auto vf = hui::font (9.5f * sx, true, 0.12f);
+        const auto vf = venom::font (11.f * sx);
         GlyphArrangement ga; ga.addLineOfText (vf, ver, 0.f, 0.f);
         const float vw = ga.getBoundingBox (0, -1, true).getWidth() + 12.f * sx;
-        const Rectangle<float> pill (tx + 2.f, (float) header.getCentreY() + 11.f * sx, vw, 15.f * sx);
-        g.setColour (c1.withAlpha (0.18f));
-        g.fillRoundedRectangle (pill, 7.f * sx);
-        g.setColour (c1.withAlpha (0.8f));
-        g.drawRoundedRectangle (pill, 7.f * sx, 1.f);
-        g.setColour (Colours::white);
+        const Rectangle<float> pill (tx, titleR.getBottom() + 5.f * sx, vw, 16.f * sx);
+        g.setColour (venom::accent.withAlpha (0.85f));
+        g.drawRoundedRectangle (pill.reduced (0.5f), pill.getHeight() * 0.5f, 1.f);
+        g.setColour (venom::text);
         g.setFont (vf);
         g.drawText (ver, pill, Justification::centred);
-        g.setColour (hui::dim);
-        g.setFont (hui::font (7.5f * sx, true, 0.3f));
-        g.drawText ("PSYCHOACTIVE MELODY", Rectangle<float> (pill.getRight() + 6.f * sx, pill.getY(), 140.f * sx, pill.getHeight()), Justification::centredLeft);
+        g.setColour (venom::dim);
+        g.drawText ("psychoactive melody", Rectangle<float> (pill.getRight() + 7.f * sx, pill.getY(), (float) logoArea.getRight() - pill.getRight() - 7.f * sx, pill.getHeight()),
+                    Justification::centredLeft);
     }
 
-    drawPanel (g, tripPanel, "TRIP VIEW", od ? hui::danger : c1);
-    drawPanel (g, modesPanel, "SUBSTANCES", c1);
-    drawPanel (g, ctrlPanel, "DOSAGE", od ? hui::danger : c2v);
-    drawPanel (g, pagePanel, {}, c3);
+    // panneaux
+    for (auto r : { tripPanel, modesPanel, ctrlPanel, pagePanel }) venom::drawPanel (g, r.toFloat(), sx);
+    const float breathe = 0.55f + 0.45f * shownLevel;
+    venom::drawPanelTitle (g, tripPanel.toFloat(), "trip view", sx, (od ? venom::danger : c1).withMultipliedAlpha (breathe));
+    venom::drawPanelTitle (g, modesPanel.toFloat(), tr ("panel.substances"), sx, c1);
+    venom::drawPanelTitle (g, ctrlPanel.toFloat(), tr ("panel.dosage"), sx, od ? venom::danger : venom::accent);
+    venom::drawPanelTitle (g, pagePanel.toFloat(), tabs[page]->getButtonText(), sx, venom::accent);
     for (int i = 0; i < 4; ++i)
-        drawSection (g, sections[(size_t) i], sectionNames[(size_t) i], i == 0 ? c1 : (i == 1 ? c2v : c3));
+        if (! sections[(size_t) i].isEmpty()) venom::drawSection (g, sections[(size_t) i].toFloat(), sectionNames[(size_t) i], sx);
 
     // aide du mélange
-    g.setColour (hui::dim);
-    g.setFont (hui::font (10.f * sx, true, 0.1f));
-    g.drawText (u (u8"CLIC : SUBSTANCE  ·  CLIC DROIT / MAJ+CLIC : MÉLANGER (jusqu'à 3)"),
-                modesPanel.toFloat().withTrimmedTop (8.f * sx).withHeight (20.f * sx).withTrimmedRight (16.f * sx), Justification::centredRight);
+    g.setColour (venom::dim);
+    g.setFont (venom::font (12.f * sx));
+    g.drawFittedText (venom::lower (tr ("substances.hint")),
+                      modesPanel.withTrimmedTop (roundToInt (10 * sx)).withHeight (roundToInt (16 * sx)).withTrimmedLeft (roundToInt (160 * sx)).withTrimmedRight (roundToInt (14 * sx)),
+                      Justification::centredRight, 1, 0.7f);
     // substance principale dans la bande de mélange
     {
-        auto pr = mixStrip.toFloat().withWidth (mixStrip.getWidth() * 0.3f).reduced (2.f);
-        g.setGradientFill (ColourGradient (c1.withAlpha (0.45f), pr.getX(), pr.getY(), c2.withAlpha (0.25f), pr.getRight(), pr.getBottom(), false));
-        g.fillRoundedRectangle (pr, 7.f);
+        auto pr = mixStrip.toFloat().withWidth ((float) mixStrip.getWidth() * 0.3f).reduced (2.f);
+        const float rad = pr.getHeight() * 0.5f;
+        g.setGradientFill (ColourGradient (c1.withAlpha (0.4f), pr.getX(), pr.getY(), c2.withAlpha (0.18f), pr.getRight(), pr.getBottom(), false));
+        g.fillRoundedRectangle (pr, rad);
         g.setColour (c1);
-        g.drawRoundedRectangle (pr, 7.f, 1.2f);
-        g.setColour (c1.getPerceivedBrightness() > 0.75f ? Colour (0xff05080d) : Colours::white);
-        g.setFont (hui::font (12.f * sx, true, 0.12f));
-        g.drawFittedText (u (m.name), pr.reduced (10.f, 2.f).toNearestInt(), Justification::centred, 1, 0.6f);
+        g.drawRoundedRectangle (pr.reduced (0.5f), rad, 1.2f);
+        g.setColour (venom::text);
+        g.setFont (venom::font (14.f * sx));
+        g.drawFittedText (venom::lower (i18n::modeName (shownMode)), pr.reduced (rad, 2.f).toNearestInt(), Justification::centred, 1, 0.6f);
     }
 
     // infos
-    g.setColour (hui::dim);
-    g.setFont (hui::font (10.f * sx, true, 0.12f));
+    g.setColour (venom::dim);
+    g.setFont (venom::font (11.5f * sx));
     g.drawFittedText (shownInfo, infoArea, Justification::centred, 2, 0.8f);
     if (page == 0 && ! sections[1].isEmpty())
         g.drawText (shownTimeText, sections[1].reduced (roundToInt (12 * sx), roundToInt (8 * sx)), Justification::bottomRight);
-    if (page == 3)
+    auto tag = [&] (Component& c, const char* key)
     {
-        g.setColour (hui::text.withAlpha (0.7f));
-        g.setFont (hui::font (9.5f * sx, true, 0.2f));
-        g.drawText ("SHAPE", clipShape.getBounds().translated (0, roundToInt (-14 * sx)).withHeight (roundToInt (14 * sx)), Justification::centredLeft);
-        g.drawText ("BAND", clipBand.getBounds().translated (0, roundToInt (-14 * sx)).withHeight (roundToInt (14 * sx)), Justification::centredLeft);
-        g.drawText ("OVERSAMPLING", os.getBounds().translated (0, roundToInt (-14 * sx)).withHeight (roundToInt (14 * sx)), Justification::centredLeft);
-    }
-    if (page == 1)
-    {
-        g.setColour (hui::text.withAlpha (0.7f));
-        g.setFont (hui::font (9.5f * sx, true, 0.2f));
-        g.drawText (u (u8"CARACTÈRE"), thermType.getBounds().translated (0, roundToInt (-14 * sx)).withHeight (roundToInt (14 * sx)), Justification::centredLeft);
-        g.drawText ("VITESSE DU MOUVEMENT", thermRate.getBounds().translated (0, roundToInt (-14 * sx)).withHeight (roundToInt (14 * sx)), Justification::centredLeft);
-    }
+        if (! c.isVisible()) return;
+        g.setColour (venom::dim);
+        g.setFont (venom::font (11.5f * sx));
+        g.drawFittedText (venom::lower (tr (key)), c.getBounds().translated (0, roundToInt (-17 * sx)).withHeight (roundToInt (15 * sx)).reduced (roundToInt (3 * sx), 0),
+                          Justification::centredLeft, 1, 0.8f);
+    };
+    if (page == 1) { tag (thermType, "s.thermType"); tag (thermRate, "s.thermRate"); }
+    if (page == 3) { tag (clipShape, "s.clipShape"); tag (clipBand, "s.clipBand"); tag (os, "s.os"); }
 }
 
 void HitrEditor::paintOverChildren (Graphics& g)
@@ -1874,134 +1652,219 @@ void HitrEditor::paintOverChildren (Graphics& g)
         const float beat = 0.5f + 0.5f * std::sin ((float) pulse * 9.f);
         for (int i = 0; i < 14; ++i)
         {
-            g.setColour (hui::danger.withAlpha ((0.16f - (float) i * 0.011f) * (0.5f + beat)));
+            g.setColour (venom::danger.withAlpha ((0.16f - (float) i * 0.011f) * (0.5f + beat)));
             g.drawRect (b.reduced ((float) i), 1.f);
         }
     }
-    if (sober)   // voile gris sur les réglages (le plugin est en pause)
+    if (sober && ! browser.isVisible() && ! appearancePanel.isVisible())   // voile sur les réglages (le plugin est en pause)
     {
-        g.setColour (Colour (0xff050608).withAlpha (0.35f));
-        g.fillRect (b.withTrimmedTop ((float) header.getBottom()));
+        g.setColour (Colours::black.withAlpha (0.35f));
+        g.fillRect (b.withTrimmedTop ((float) header.getBottom()).withTrimmedBottom ((float) (getHeight() - tabArea.getY())));
     }
 }
 
 void HitrEditor::resized()
 {
     const float s = (float) getWidth() / baseW;
+    venom::uiScale = s;
     auto S = [s] (float v) { return roundToInt (v * s); };
-    auto R = [&] (float x, float y, float w, float h) { return Rectangle<int> (S (x), S (y), S (w), S (h)); };
+    // bords arrondis séparément : deux contrôles voisins ne se chevauchent jamais, à toutes les tailles
+    auto R = [&] (float x, float y, float w, float h) { return Rectangle<int>::leftTopRightBottom (S (x), S (y), S (x + w), S (y + h)); };
 
+    // ---- en-tête (mêmes repères que ravenn : logo à gauche, réglages de session à droite)
     header = R (0, 0, baseW, 70);
-    prevBtn.setBounds (R (262, 17, 34, 36));
-    presetNameBtn.setBounds (R (298, 17, 210, 36));
-    nextBtn.setBounds (R (510, 17, 34, 36));
-    saveBtn.setBounds (R (548, 17, 62, 36));
-    for (int i = 0; i < slotBtns.size(); ++i) slotBtns[i]->setBounds (R (620 + 32.f * (float) i, 17, 32, 36));
-    copyBtn.setBounds (R (750, 17, 36, 36));
-    undoBtn.setBounds (R (796, 17, 58, 36));
-    redoBtn.setBounds (R (856, 17, 58, 36));
-    resetBtn.setBounds (R (920, 17, 62, 36));
-    randomBtn.setBounds (R (988, 17, 80, 36));
-    noLatency.setBounds (R (1074, 17, 108, 36));
-    sobriety.setBounds (R (1188, 17, 120, 36));
+    logoArea = R (14, 6, 236, 58);
+    undoBtn.setBounds (R (254, 18, 42, 34));
+    redoBtn.setBounds (R (298, 18, 42, 34));
+    resetBtn.setBounds (R (342, 18, 62, 34));
+    prevBtn.setBounds (R (410, 18, 28, 34));
+    presetNameBtn.setBounds (R (440, 18, 194, 34));
+    nextBtn.setBounds (R (636, 18, 28, 34));
+    saveBtn.setBounds (R (668, 18, 62, 34));
+    randomBtn.setBounds (R (734, 18, 84, 34));
+    noLatency.setBounds (R (830, 18, 114, 34));
+    sobriety.setBounds (R (948, 18, 112, 34));
+    for (int i = 0; i < slotBtns.size(); ++i) slotBtns[i]->setBounds (R (1066 + 29.f * (float) i, 18, 29, 34));
+    copyBtn.setBounds (R (1184, 18, 36, 34));
+    lookBtn.setBounds (R (1224, 18, 84, 34));
 
-    tripPanel  = R (12, 82, 760, 370);
-    modesPanel = R (12, 464, 760, 404);
-    ctrlPanel  = R (784, 82, 524, 300);
-    tabArea    = R (784, 392, 524, 38);
-    pagePanel  = R (784, 436, 524, 432);
-
-    tripView.setBounds (tripPanel.reduced (S (10)).withTrimmedTop (S (26)));
-
-    mixStrip = R (24, 494, 736, 44);
-    layer2.setBounds (R (24 + 736 * 0.3f + 4, 494, 736 * 0.35f - 6, 44));
-    layer3.setBounds (R (24 + 736 * 0.65f + 2, 494, 736 * 0.35f - 2, 44));
+    // ---- colonne gauche : TRIP VIEW + substances
+    tripPanel  = R (12, 80, 780, 384);
+    modesPanel = R (12, 474, 780, 360);
+    tripView.setBounds (R (22, 108, 760, 346));
+    mixStrip = R (24, 504, 756, 40);
+    layer2.setBounds (R (24 + 756 * 0.3f + 4, 504, 756 * 0.35f - 6, 40));
+    layer3.setBounds (R (24 + 756 * 0.65f + 2, 504, 756 * 0.35f - 2, 40));
     {
-        auto grid = R (24, 546, 736, 312);
+        auto grid = R (24, 552, 756, 272);
         const int cols = 10, rows = 5;
         const float cw = (float) grid.getWidth() / (float) cols, ch = (float) grid.getHeight() / (float) rows;
         for (int i = 0; i < tiles.size(); ++i)
             tiles[i]->setBounds (roundToInt ((float) grid.getX() + (float) (i % cols) * cw), roundToInt ((float) grid.getY() + (float) (i / cols) * ch),
-                                 roundToInt (cw), roundToInt (ch));
+                                 roundToInt ((float) grid.getX() + (float) (i % cols + 1) * cw) - roundToInt ((float) grid.getX() + (float) (i % cols) * cw),
+                                 roundToInt ((float) grid.getY() + (float) (i / cols + 1) * ch) - roundToInt ((float) grid.getY() + (float) (i / cols) * ch));
     }
 
-    dose.setBounds (R (794, 106, 200, 216));
-    overdose.setBounds (R (806, 326, 176, 46));
-    trip.setBounds (R (1000, 104, 100, 120));
-    mix.setBounds (R (1102, 104, 100, 120));
-    width.setBounds (R (1204, 104, 100, 120));
-    autoGain.setBounds (R (1004, 246, 94, 32));
-    infoArea = R (1000, 284, 102, 44);
-    output.setBounds (R (1102, 230, 100, 120));
-    widthFreq.setBounds (R (1204, 230, 100, 120));   // juste sous WIDTH
+    // ---- colonne droite : DOSAGE + page de l'onglet
+    ctrlPanel = R (802, 80, 506, 270);
+    dose.setBounds (R (812, 104, 176, 206));
+    overdose.setBounds (R (826, 312, 148, 30));
+    trip.setBounds (R (994, 100, 102, 116));
+    mix.setBounds (R (1096, 100, 102, 116));
+    width.setBounds (R (1198, 100, 102, 116));
+    autoGain.setBounds (R (998, 236, 96, 30));
+    infoArea = R (994, 270, 102, 40);
+    output.setBounds (R (1096, 224, 102, 116));
+    widthFreq.setBounds (R (1198, 224, 102, 116));
 
-    for (int i = 0; i < tabs.size(); ++i) tabs[i]->setBounds (R (784 + 131.f * (float) i, 392, 131, 38));
+    pagePanel = R (802, 360, 506, 474);
+    pageResetBtn.setBounds (R (1218, 366, 82, 28));
+
+    // ---- bas : ligne d'aide + onglets
+    help.setBounds (R (18, 844, 774, 30));
+    // (s'arrêtent avant le coin de redimensionnement, en bas à droite)
+    tabArea = R (802, 842, 492, 34);
+    for (int i = 0; i < tabs.size(); ++i) tabs[i]->setBounds (R (802 + 123.f * (float) i, 842, 123.f, 34));   // bords communs
 
     for (auto& sct : sections) sct = {};
-    pageResetBtn.setBounds (R (1218, 450, 74, 26));   // en haut à droite de l'onglet
-    pageResetBtn.toFront (false);
     switch (page)
     {
         case 0:
-            sections[0] = R (796, 448, 500, 146);
-            sections[1] = R (796, 600, 500, 98);
-            sections[2] = R (796, 704, 500, 154);
-            grain.setBounds (R (806, 470, 110, 118));
-            gsize.setBounds (R (920, 470, 110, 118));
-            gdens.setBounds (R (1034, 470, 110, 118));
-            freeze.setBounds (R (1162, 510, 122, 36));
-            bpmBtn.setBounds (R (806, 626, 60, 32));
-            msBtn.setBounds (R (868, 626, 60, 32));
-            transpose.setBounds (R (806, 660, 122, 32));
-            divisionBox.setBounds (R (944, 636, 116, 36));
-            delayMs.setBounds (R (944, 622, 90, 74));
-            effects.setBounds (R (808, 730, 476, 120));
+            sections[0] = R (814, 398, 482, 150);
+            sections[1] = R (814, 556, 482, 104);
+            sections[2] = R (814, 668, 482, 156);
+            grain.setBounds (R (826, 422, 104, 118));
+            gsize.setBounds (R (934, 422, 104, 118));
+            gdens.setBounds (R (1042, 422, 104, 118));
+            freeze.setBounds (R (1160, 462, 124, 32));
+            bpmBtn.setBounds (R (826, 584, 64, 30));
+            msBtn.setBounds (R (892, 584, 64, 30));
+            transpose.setBounds (R (826, 620, 140, 30));
+            divisionBox.setBounds (R (990, 596, 130, 34));
+            delayMs.setBounds (R (990, 578, 96, 78));
+            effects.setBounds (R (826, 692, 458, 124));
             break;
         case 1:
-            sections[0] = R (796, 448, 500, 410);
-            thermalView.setBounds (R (808, 478, 236, 186));
-            thermType.setBounds (R (1054, 492, 232, 74));
-            thermRate.setBounds (R (1054, 590, 232, 74));
-            heat.setBounds (R (808, 690, 116, 140));
-            thermMove.setBounds (R (928, 690, 116, 140));
-            thermTone.setBounds (R (1048, 690, 116, 140));
-            thermMix.setBounds (R (1168, 690, 116, 140));
+            sections[0] = R (814, 398, 482, 426);
+            thermalView.setBounds (R (826, 426, 224, 190));
+            thermType.setBounds (R (1062, 446, 222, 70));
+            thermRate.setBounds (R (1062, 546, 222, 70));
+            heat.setBounds (R (826, 650, 110, 150));
+            thermMove.setBounds (R (940, 650, 110, 150));
+            thermTone.setBounds (R (1054, 650, 110, 150));
+            thermMix.setBounds (R (1168, 650, 110, 150));
             break;
         case 2:
-            sections[0] = R (796, 448, 500, 160);
-            sections[1] = R (796, 616, 246, 242);
-            sections[2] = R (1050, 616, 246, 242);
-            ottK.setBounds (R (806, 476, 96, 120));
-            ottTime.setBounds (R (904, 476, 96, 120));
-            ottLow.setBounds (R (1002, 476, 96, 120));
-            ottMid.setBounds (R (1100, 476, 96, 120));
-            ottHigh.setBounds (R (1198, 476, 96, 120));
-            fatten.setBounds (R (806, 660, 114, 140));
-            fatColor.setBounds (R (922, 660, 114, 140));
-            tone.setBounds (R (1056, 668, 78, 110));
-            toneLow.setBounds (R (1136, 668, 78, 110));
-            toneAir.setBounds (R (1216, 668, 78, 110));
+            sections[0] = R (814, 398, 482, 170);
+            sections[1] = R (814, 576, 237, 248);
+            sections[2] = R (1059, 576, 237, 248);
+            ottK.setBounds (R (822, 424, 92, 132));
+            ottTime.setBounds (R (916, 424, 92, 132));
+            ottLow.setBounds (R (1010, 424, 92, 132));
+            ottMid.setBounds (R (1104, 424, 92, 132));
+            ottHigh.setBounds (R (1198, 424, 92, 132));
+            fatten.setBounds (R (826, 616, 106, 168));
+            fatColor.setBounds (R (936, 616, 106, 168));
+            tone.setBounds (R (1066, 636, 74, 132));
+            toneLow.setBounds (R (1141, 636, 74, 132));
+            toneAir.setBounds (R (1216, 636, 74, 132));
             break;
         case 3:
-            sections[0] = R (796, 448, 500, 410);
-            inK.setBounds (R (806, 500, 106, 132));
-            clip.setBounds (R (914, 476, 170, 200));
-            link.setBounds (R (812, 640, 94, 32));
-            clipMeter.setBounds (R (1094, 484, 190, 40));
-            clipShape.setBounds (R (1094, 552, 190, 34));
-            clipBand.setBounds (R (1094, 612, 190, 34));
-            clipMS.setBounds (R (1094, 656, 92, 32));
-            body.setBounds (R (1192, 656, 92, 32));
-            clipKnee.setBounds (R (806, 708, 100, 128));
-            clipXLo.setBounds (R (910, 708, 100, 128));
-            clipXHi.setBounds (R (1014, 708, 100, 128));
-            os.setBounds (R (1128, 748, 156, 34));
+            sections[0] = R (814, 398, 482, 426);
+            inK.setBounds (R (826, 446, 104, 130));
+            clip.setBounds (R (934, 420, 160, 190));
+            link.setBounds (R (834, 584, 88, 28));
+            clipMeter.setBounds (R (1104, 426, 180, 40));
+            clipShape.setBounds (R (1104, 496, 180, 32));
+            clipBand.setBounds (R (1104, 552, 180, 32));
+            clipMS.setBounds (R (1104, 592, 88, 28));
+            body.setBounds (R (1196, 592, 88, 28));
+            clipKnee.setBounds (R (826, 660, 104, 136));
+            clipXLo.setBounds (R (932, 660, 104, 136));
+            clipXHi.setBounds (R (1038, 660, 104, 136));
+            os.setBounds (R (1150, 712, 134, 32));
             break;
         default: break;
     }
 
-    if (browser.isVisible())
-        browser.setBounds (getLocalBounds().withTrimmedTop (S (70)));
+    if (browser.isVisible()) browser.setBounds (getLocalBounds().withTrimmedTop (header.getBottom()));
+    if (appearancePanel.isVisible())
+    {
+        appearancePanel.shownSize = roundToInt (s * 100.f);
+        appearancePanel.setBounds (getLocalBounds().withTrimmedTop (header.getBottom()));
+    }
     rebuildBackground();
     skin.applyLayout(); // Ecosysteme, toujours en dernier
+}
+
+//==============================================================================
+// Vérification de la mise en page (tests) : chaque contrôle visible doit être dans la fenêtre, ne pas
+// chevaucher un autre contrôle, et son texte doit tenir sans être réduit à moins de 80 %.
+StringArray HitrEditor::checkLayout()
+{
+    StringArray problems;
+    const auto bounds = getLocalBounds();
+    std::vector<Component*> vis;
+    for (auto* c : getChildren())
+        if (c->isVisible() && c != &browser && c != &appearancePanel && dynamic_cast<TooltipWindow*> (c) == nullptr)
+            vis.push_back (c);
+    auto nameOf = [] (Component* c)
+    {
+        if (auto* b = dynamic_cast<Button*> (c)) if (b->getButtonText().isNotEmpty()) return b->getButtonText();
+        if (auto* k = dynamic_cast<venom::Knob*> (c)) return k->title;
+        return c->getName().isNotEmpty() ? c->getName() : String ("?");
+    };
+    for (size_t i = 0; i < vis.size(); ++i)
+    {
+        if (! bounds.contains (vis[i]->getBounds())) problems.add ("hors fenetre : " + nameOf (vis[i]));
+        for (size_t j = i + 1; j < vis.size(); ++j)
+            if (vis[i]->getBounds().intersects (vis[j]->getBounds()))
+                problems.add ("chevauchement : " + nameOf (vis[i]) + " / " + nameOf (vis[j]));
+    }
+    // panneaux ouverts par-dessus (presets, apparence) : leurs contrôles ne se chevauchent pas non plus
+    for (auto* overlay : { (Component*) &browser, (Component*) &appearancePanel })
+    {
+        if (! overlay->isVisible()) continue;
+        std::vector<Component*> ov;
+        for (auto* c : overlay->getChildren()) if (c->isVisible()) ov.push_back (c);
+        for (size_t i = 0; i < ov.size(); ++i)
+        {
+            if (! overlay->getLocalBounds().contains (ov[i]->getBounds())) problems.add ("hors panneau : " + nameOf (ov[i]));
+            for (size_t j = i + 1; j < ov.size(); ++j)
+                if (ov[i]->getBounds().intersects (ov[j]->getBounds()))
+                    problems.add ("chevauchement (panneau) : " + nameOf (ov[i]) + " / " + nameOf (ov[j]));
+        }
+    }
+    // textes des boutons (même calcul que venom::LookAndFeel::drawButtonText)
+    std::function<void (Component&)> checkTexts = [&] (Component& parent)
+    {
+        for (auto* c : parent.getChildren())
+        {
+            if (! c->isVisible()) continue;
+            if (auto* b = dynamic_cast<TextButton*> (c); b != nullptr && ! b->getProperties().contains ("icon") && b->getButtonText().isNotEmpty())
+            {
+                const float h = (float) b->getHeight();
+                const bool tabb = b->getProperties().contains ("tab");
+                const auto f = venom::font (jlimit (8.f, 16.f, h * (tabb ? 0.42f : 0.38f)), false, 0.02f);
+                const auto t = b->getProperties().contains ("keepCase") ? b->getButtonText() : venom::lower (b->getButtonText());
+                const float avail = (float) b->getWidth() - 2.f * (float) jmax (4, roundToInt (h * 0.22f));
+                GlyphArrangement ga; ga.addLineOfText (f, t, 0.f, 0.f);
+                const float tw = ga.getBoundingBox (0, -1, true).getWidth();
+                if (tw > 0.f && avail / tw < 0.8f)
+                    problems.add ("texte trop serre (" + String (roundToInt (100.f * avail / tw)) + " %) : " + t);
+            }
+            if (auto* k = dynamic_cast<venom::Knob*> (c))
+            {
+                const float lh = (float) jmax (24, k->getHeight() * 2 / 9) * 0.5f;
+                const auto f = venom::font (jlimit (8.f, 14.f, lh * 0.82f));
+                GlyphArrangement ga; ga.addLineOfText (f, venom::lower (k->title), 0.f, 0.f);
+                const float tw = ga.getBoundingBox (0, -1, true).getWidth();
+                if (tw > 0.f && (float) k->getWidth() / tw < 0.75f)
+                    problems.add ("titre de potard coupe : " + k->title);
+            }
+            checkTexts (*c);
+        }
+    };
+    checkTexts (*this);
+    return problems;
 }

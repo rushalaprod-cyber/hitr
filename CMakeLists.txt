@@ -58,6 +58,9 @@ juce_generate_juce_header(hitr)
 target_sources(hitr PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/ui/Venom.cpp
+    Source/ui/I18n.cpp
+    Source/ui/Appearance.cpp
     Source/PresetManager.cpp)
 
 target_compile_definitions(hitr PUBLIC
@@ -82,7 +85,8 @@ target_link_libraries(hitr
 
 # Test des 50 substances hors DAW
 juce_add_console_app(hitrTest PRODUCT_NAME "hitrTest")
-target_sources(hitrTest PRIVATE Tests/ModeTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/PresetManager.cpp)
+target_sources(hitrTest PRIVATE Tests/ModeTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp
+    Source/ui/Venom.cpp Source/ui/I18n.cpp Source/ui/Appearance.cpp Source/PresetManager.cpp)
 juce_generate_juce_header(hitrTest)
 target_compile_definitions(hitrTest PRIVATE JucePlugin_Name="h.i.t.r" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 if(MSVC)

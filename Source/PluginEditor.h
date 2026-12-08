@@ -1,92 +1,31 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "ui/Venom.h"
+#include "ui/I18n.h"
+#include "ui/Appearance.h"
 #include <eco_skin/eco_skin.h>
 
-// Interface h.i.t.r 1.2 — base ravenn (header, panneaux à pastille, knobs néon,
-// presets, A/B/C/D, undo/redo), verre coloré selon la substance, profondeur.
+// Interface h.i.t.r 2.0 : charte VENOM de ravenn (noir, un accent par look, minuscules, potards VENOM),
+// couleurs hybrides (le look structure l'interface ; les couleurs des substances restent sur les
+// substances, les couches, le TRIP VIEW et les indicateurs), onglets + ligne d'aide en bas,
+// panneau apparence (12 looks, looks perso, taille, langue). Taille de reference 1320 x 880.
 namespace hui
 {
-// Ecosysteme hub : police, taille et couleurs modifiables en direct
-inline juce::String fontFamily;   // vide = police systeme
-inline float fontScale = 1.f;
-inline juce::Font font (float h, bool bold = false, float kerning = 0.f)
-{
-    const auto size = juce::jmax (6.f, h * fontScale);
-    const int style = bold ? juce::Font::bold : juce::Font::plain;
-    auto opts = fontFamily.isEmpty() ? juce::FontOptions (size, style) : juce::FontOptions (fontFamily, size, style);
-    return juce::Font (opts.withKerningFactor (kerning));
-}
+// les 7 couleurs du hub (ids inchanges depuis 1.x) : ce sont les couleurs VENOM elles-memes
+using venom::bg; using venom::panel; using venom::edge; using venom::track; using venom::text; using venom::dim; using venom::danger;
 #define HITR_COLOURS(X) \
-    X (bg,     0xff030406, "Fond",               "Fond") \
-    X (panel,  0xff07090d, "Panneaux",           "Fond") \
-    X (edge,   0xff1d2733, "Bords",              "Fond") \
-    X (track,  0xff121821, "Pistes des potards", "Fond") \
-    X (text,   0xffe9eef3, "Texte",              "Texte") \
-    X (dim,    0xff738191, "Texte secondaire",   "Texte") \
-    X (danger, 0xffff2a3d, "Alerte (overdose)",  "Accents")
-#define HITR_DECLARE_COLOUR(n, argb, label, group) inline juce::Colour n { (juce::uint32) argb };
-HITR_COLOURS (HITR_DECLARE_COLOUR)
-#undef HITR_DECLARE_COLOUR
+    X (bg,     "Fond",               "Fond") \
+    X (panel,  "Panneaux",           "Fond") \
+    X (edge,   "Bords",              "Fond") \
+    X (track,  "Pistes des potards", "Fond") \
+    X (text,   "Texte",              "Texte") \
+    X (dim,    "Texte secondaire",   "Texte") \
+    X (danger, "Alerte (overdose)",  "Accents")
+inline juce::Font font (float h, bool bold = false, float kerning = 0.f) { return venom::font (h, bold, kerning); }
 juce::String u (const char* s);
 void glowBlob (juce::Graphics& g, juce::Colour col, float x, float y, float rad);
 }
-
-//==============================================================================
-class HitrLookAndFeel : public juce::LookAndFeel_V4
-{
-public:
-    HitrLookAndFeel();
-    void refreshColours(); // apres un changement de skin
-    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
-                           float startAngle, float endAngle, juce::Slider&) override;
-    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
-                           juce::Slider::SliderStyle, juce::Slider&) override;
-    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool hover, bool down) override;
-    void drawButtonText (juce::Graphics&, juce::TextButton&, bool hover, bool down) override;
-    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
-    juce::Font getComboBoxFont (juce::ComboBox&) override;
-    juce::Font getPopupMenuFont() override;
-    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
-    juce::Colour accent { 0xff7fe7ff };
-};
-
-//==============================================================================
-class Knob : public juce::Component
-{
-public:
-    Knob (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& title, const juce::String& tip = {});
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    void setColour (juce::Colour c) { slider.setColour (juce::Slider::rotarySliderFillColourId, c); repaint(); }
-    juce::Slider slider;
-private:
-    juce::String title;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
-};
-
-class Pill : public juce::Component
-{
-public:
-    Pill (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& text, const juce::String& tip = {});
-    void resized() override { button.setBounds (getLocalBounds()); }
-    juce::TextButton button;
-private:
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> att;
-};
-
-// Boutons exclusifs liés à un paramètre "choice" (repris de ravenn)
-class Segmented : public juce::Component
-{
-public:
-    Segmented (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& tip, int columns = 0);
-    void resized() override;
-    void setColour (juce::Colour c) { for (auto* b : buttons) b->setColour (juce::TextButton::buttonOnColourId, c); }
-private:
-    juce::OwnedArray<juce::TextButton> buttons;
-    std::unique_ptr<juce::ParameterAttachment> attachment;
-    int columns = 0;
-};
 
 //==============================================================================
 // Tuile d'une substance : clic = principale, clic droit / Maj+clic = couche de mélange
@@ -112,7 +51,8 @@ public:
     LayerChip (HitrProcessor& p, int layerNumber);
     void paint (juce::Graphics&) override;
     void resized() override;
-    void refresh();
+    void refresh (bool force = false);
+    void applyLanguage();
 private:
     HitrProcessor& proc;
     int num;
@@ -123,6 +63,7 @@ private:
 };
 
 //==============================================================================
+// TRIP VIEW : gardé intégralement depuis 1.2 (visuels, parallaxe, zoom audio, overdose, sobriété)
 class TripView : public juce::Component, private juce::Timer
 {
 public:
@@ -145,7 +86,7 @@ public:
     explicit EffectsView (HitrProcessor& p) : proc (p) { startTimerHz (24); }
     void paint (juce::Graphics&) override;
 private:
-    void timerCallback() override { t += 1.0 / 24.0; repaint(); }
+    void timerCallback() override { t += 1.0 / 24.0; if (isShowing()) repaint(); }
     HitrProcessor& proc;
     double t = 0.0;
 };
@@ -157,7 +98,7 @@ public:
     explicit ThermalView (HitrProcessor& p) : proc (p) { startTimerHz (30); }
     void paint (juce::Graphics&) override;
 private:
-    void timerCallback() override { t += 1.0 / 30.0; repaint(); }
+    void timerCallback() override { t += 1.0 / 30.0; if (isShowing()) repaint(); }
     HitrProcessor& proc;
     double t = 0.0;
 };
@@ -185,14 +126,13 @@ public:
     void refresh();
     void syncSelection();
     std::function<void()> onClose, onSave, onImport, onExport, onDelete;
-    juce::Colour accent { 0xff7fe7ff };
 private:
     void rebuildTiles();
     HitrProcessor& proc;
     juce::TextEditor search;
-    juce::TextButton closeBtn, saveBtn { "SAVE" }, importBtn { "IMPORT" }, exportBtn { "EXPORT" }, folderBtn, deleteBtn;
+    juce::TextButton closeBtn, saveBtn, importBtn, exportBtn, folderBtn, deleteBtn;
     juce::OwnedArray<juce::TextButton> catBtns, tiles;
-    juce::String category { "TOUS" };
+    juce::String category { "*all*" };   // "*all*", "*user*" ou une catégorie d'usine
     juce::Rectangle<int> panel, tileArea;
 };
 
@@ -206,53 +146,60 @@ public:
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void setPage (int p);
+    int getPage() const { return page; }
     void showPresetBrowser (bool show);
+    void showAppearance (bool show);
+    void setUiSize (int percent);
+    // tests : chevauchements, contrôles hors de la fenêtre, textes coupés (liste vide = tout va bien)
+    juce::StringArray checkLayout();
 
 private:
     void timerCallback() override;
     void setMode (int idx);
+    void applyColours();       // look VENOM, puis couleurs fixées par la skin du hub, puis substance
     void applyModeColours();
+    void applyLanguage();
     void rebuildBackground();
     void refreshPresets();
     void savePreset();
     void importPresets();
     void exportPreset();
-    void drawPanel (juce::Graphics&, juce::Rectangle<int> r, const juce::String& title, juce::Colour c) const;
-    void drawSection (juce::Graphics&, juce::Rectangle<int> r, const juce::String& title, juce::Colour c) const;
     void place (juce::Component& c, int page);
     void setupSkin();
 
     HitrProcessor& proc;
-    HitrLookAndFeel lnf;
+    venom::LookAndFeel lnf;
     eco::Skin skin { "hitr", "h.i.t.r", JucePlugin_VersionString }; // Ecosysteme hub : look + disposition
 
     // DOSAGE
-    Knob dose, trip, mix, output, width, widthFreq;
-    Pill overdose, sobriety, noLatency, autoGain;
+    venom::Knob dose, trip, mix, output, width, widthFreq;
+    venom::Pill overdose, sobriety, noLatency, autoGain;
     // TRIP
-    Knob grain, gsize, gdens, delayMs;
-    Pill freeze, transpose;
+    venom::Knob grain, gsize, gdens, delayMs;
+    venom::Pill freeze, transpose;
     juce::TextButton bpmBtn { "BPM" }, msBtn { "MS" };
     std::unique_ptr<juce::ParameterAttachment> syncAtt;
     juce::ComboBox divisionBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> divisionAtt;
     EffectsView effects;
     // THERMAL
-    Knob heat, thermMove, thermTone, thermMix;
-    Segmented thermType, thermRate;
+    venom::Knob heat, thermMove, thermTone, thermMix;
+    venom::Segmented thermType, thermRate;
     ThermalView thermalView;
     // DYNAMICS
-    Knob ottK, ottTime, ottLow, ottMid, ottHigh, fatten, fatColor, tone, toneLow, toneAir;
+    venom::Knob ottK, ottTime, ottLow, ottMid, ottHigh, fatten, fatColor, tone, toneLow, toneAir;
     // CLIPPER
-    Knob clip, clipKnee, clipXLo, clipXHi, inK;
-    Segmented clipShape, clipBand, os;
-    Pill clipMS, body, link;
+    venom::Knob clip, clipKnee, clipXLo, clipXHi, inK;
+    venom::Segmented clipShape, clipBand, os;
+    venom::Pill clipMS, body, link;
     ClipMeter clipMeter;
 
-    // header
-    juce::TextButton prevBtn { "<" }, nextBtn { ">" }, presetNameBtn, saveBtn { "SAVE" }, copyBtn,
-                     undoBtn { "UNDO" }, redoBtn { "REDO" }, randomBtn, resetBtn { "RESET" }, pageResetBtn { "RESET" };
+    // en-tête
+    juce::TextButton prevBtn { "<" }, nextBtn { ">" }, presetNameBtn, saveBtn, copyBtn,
+                     undoBtn, redoBtn, randomBtn, resetBtn, pageResetBtn, lookBtn;
     juce::OwnedArray<juce::TextButton> slotBtns, tabs;
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -260,18 +207,21 @@ private:
     juce::OwnedArray<ModeTile> tiles;
     LayerChip layer2, layer3;
     TripView tripView;
+    venom::HelpLine help;
     PresetBrowser browser;
-    juce::TooltipWindow tooltips { this, 500 };
+    appearance::Panel appearancePanel;
+    juce::TooltipWindow tooltips { this, 700 };
 
     std::vector<std::pair<juce::Component*, int>> pageOf;
-    juce::Rectangle<int> header, tripPanel, ctrlPanel, modesPanel, pagePanel, tabArea, mixStrip, infoArea;
+    juce::Rectangle<int> header, logoArea, tripPanel, ctrlPanel, modesPanel, pagePanel, tabArea, mixStrip, infoArea;
     std::array<juce::Rectangle<int>, 4> sections;
     std::array<juce::String, 4> sectionNames;
     juce::Image background, ravenImg, ravenCrisp;   // logo : le corbeau de ravenn
     float bgScale = 1.f;                            // fond rendu à la résolution réelle de l'écran
-    int shownMode = -1, page = 0, shownSlot = -1;
+    int shownMode = -1, page = 0, shownGen = -1;
     juce::String shownPreset, shownInfo, shownTimeText;
-    bool shownSync = true, shownOverdose = false, shownSober = false;
+    bool shownOverdose = false, shownSober = false;
+    float shownLevel = 0.f;
     double pulse = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HitrEditor)
