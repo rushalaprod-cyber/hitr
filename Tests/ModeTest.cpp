@@ -56,10 +56,27 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
 
+#ifndef HITR_OLD
+    // 2.0 : --strings <fichier.csv> : tous les textes de l'interface, langue par langue (cellule vide = à traduire)
+    if (argc > 2 && juce::String (argv[1]) == "--strings")
+    {
+        juce::File f (juce::String::fromUTF8 (argv[2]));
+        f.replaceWithText (i18n::exportCsv(), false, false, "\n");
+        for (int l = 0; l < i18n::numLangs; ++l)
+            std::printf ("%s : %d / %d textes manquants\n", i18n::code ((i18n::Lang) l), i18n::missingCount ((i18n::Lang) l), i18n::totalCount());
+        return 0;
+    }
+#endif
     if (argc > 2 && juce::String (argv[1]) == "--snap")
     {
         juce::File dir (juce::String::fromUTF8 (argv[2]));
         dir.createDirectory();
+#ifndef HITR_OLD
+        // préférences d'interface dans un fichier temporaire : les captures ne dépendent pas de la machine
+        const auto prefsFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("hitr-snap-appearance.xml");
+        prefsFile.deleteFile();
+        appearance::setFileForTests (prefsFile);
+#endif
         HitrProcessor p;
         p.setPlayConfigDetails (2, 2, 48000.0, 512);
         p.prepareToPlay (48000.0, 512);
@@ -83,6 +100,54 @@ int main (int argc, char** argv)
         setP (p, "sobriety", 0.f);
         he->showPresetBrowser (true);
         snapshot (*ed, dir.getChildFile ("presets.png"));
+#ifndef HITR_OLD
+        he->showPresetBrowser (false);
+        // 2.0 : ligne d'aide (survol simulé du potard DOSE)
+        for (auto* c : he->getChildren())
+            if (auto* k = dynamic_cast<venom::Knob*> (c); k != nullptr && k->paramId == "dose")
+            {
+                auto src = juce::Desktop::getInstance().getMainMouseSource();
+                const auto now = juce::Time::getCurrentTime();
+                const juce::MouseEvent e (src, { 10.f, 10.f }, {}, 0.f, 0.f, 0.f, 0.f, 0.f, &k->slider, &k->slider, now, { 10.f, 10.f }, now, 0, false);
+                he->mouseMove (e);
+            }
+        snapshot (*ed, dir.getChildFile ("aide-survol.png"));
+        // 2.0 : apparence, looks, looks perso, langues, tailles
+        he->showAppearance (true);
+        snapshot (*ed, dir.getChildFile ("apparence.png"));
+        auto& pr = appearance::prefs();
+        auto setLook = [&] (int look) { pr.look = look; appearance::save(); appearance::apply(); };
+        he->showAppearance (false);
+        for (int look : { 2, 3, 8, 11 })
+        {
+            setLook (look);
+            snapshot (*ed, dir.getChildFile (juce::String ("look-") + venom::lookName (look) + ".png"));
+        }
+        pr.custom.push_back ({ "mon orange", juce::Colour (0xffff9a1f), false });
+        pr.custom.push_back ({ "ocean", juce::Colour (0xff1fb4ff), true });
+        setLook (appearance::customBase + 1);
+        he->showAppearance (true);
+        snapshot (*ed, dir.getChildFile ("apparence-looks-perso.png"));
+        he->showAppearance (false);
+        setLook (0);
+        for (auto lg : { i18n::fr, i18n::ja })
+        {
+            pr.lang = lg; appearance::save(); appearance::apply();
+            for (int pg : { 0, 3 }) { he->setPage (pg); snapshot (*ed, dir.getChildFile (juce::String ("langue-") + i18n::code (lg) + "-page" + juce::String (pg) + ".png")); }
+            he->setPage (0);
+            he->showAppearance (true);
+            snapshot (*ed, dir.getChildFile (juce::String ("langue-") + i18n::code (lg) + "-apparence.png"));
+            he->showAppearance (false);
+        }
+        pr.lang = i18n::en; appearance::save(); appearance::apply();
+        for (int pct : { 75, 150 })
+        {
+            he->setUiSize (pct);
+            snapshot (*ed, dir.getChildFile ("taille-" + juce::String (pct) + ".png"));
+        }
+        he->setUiSize (100);
+        prefsFile.deleteFile();
+#endif
         return 0;
     }
 
@@ -980,6 +1045,95 @@ int main (int argc, char** argv)
                                  rate / 1000.0, blk, sob ? " SOBRIÉTÉ" : "         ", errDb, tailDb, clickDb, a2 ? "oui" : "NON", ok ? "OK" : "PROBLEME");
                 }
             }
+    }
+#endif
+#ifndef HITR_OLD
+    // ---- 2.0 : INTERFACE (préférences, langues, mise en page à 3 tailles x 2 langues x 4 pages + panneaux)
+    {
+        const auto prefsFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("hitr-test-appearance.xml");
+        prefsFile.deleteFile();
+        appearance::setFileForTests (prefsFile);
+        auto& pr = appearance::prefs();
+
+        // persistance : looks perso, look choisi, taille, langue
+        pr = {};
+        pr.custom.push_back ({ juce::String::fromUTF8 (u8"mon look é"), juce::Colour (0xff12abef), true });
+        pr.custom.push_back ({ "second", juce::Colour (0xffff3300), false });
+        pr.look = appearance::customBase + 1; pr.sizePercent = 130; pr.lang = i18n::fr;
+        const bool saved = appearance::save();
+        pr = {};
+        appearance::load();
+        const bool okPersist = saved && pr.custom.size() == 2 && pr.custom[0].name == juce::String::fromUTF8 (u8"mon look é")
+                               && pr.custom[0].accent == juce::Colour (0xff12abef) && pr.custom[0].tint && ! pr.custom[1].tint
+                               && pr.look == appearance::customBase + 1 && pr.sizePercent == 130 && pr.lang == i18n::fr
+                               && ! prefsFile.getSiblingFile (prefsFile.getFileName() + ".tmp").exists();
+        // fichier abîmé ou valeurs hors limites : retour aux valeurs par défaut, sans planter
+        prefsFile.replaceWithText ("<HITR_APPEARANCE look=\"999\" size=\"33\" lang=\"xx\"><LOOK name=\"\" accent=\"zz\"/></HITR_APPEARANCE>");
+        appearance::load();
+        const bool okBad1 = pr.look == 0 && pr.sizePercent == 0 && pr.lang == i18n::en && pr.custom.empty();
+        prefsFile.replaceWithText ("pas du xml <<<");
+        appearance::load();
+        const bool okBad2 = pr.look == 0 && pr.custom.empty() && pr.lang == i18n::en;
+        const bool okPrefs = okPersist && okBad1 && okBad2;
+        if (! okPrefs) ++failures;
+        std::printf ("INTERFACE préférences : enregistrées / relues %s, fichier faux %s, fichier illisible %s  %s\n",
+                     okPersist ? "OK" : "NON", okBad1 ? "OK" : "NON", okBad2 ? "OK" : "NON", okPrefs ? "OK" : "PROBLEME");
+
+        // langues : anglais et français complets ; les 6 autres affichent l'anglais (comptées, pas d'échec)
+        const bool okLang = i18n::missingCount (i18n::en) == 0 && i18n::missingCount (i18n::fr) == 0
+                            && i18n::tr ("tab.0", i18n::de) == i18n::tr ("tab.0", i18n::en);
+        if (! okLang) ++failures;
+        std::printf ("INTERFACE langues : en %d manquants, fr %d manquants (sur %d)  %s\n",
+                     i18n::missingCount (i18n::en), i18n::missingCount (i18n::fr), i18n::totalCount(), okLang ? "OK" : "PROBLEME");
+        for (int l = 2; l < i18n::numLangs; ++l)
+            std::printf ("INTERFACE langues : %s %d / %d textes pas encore traduits (affichés en anglais)\n",
+                         i18n::code ((i18n::Lang) l), i18n::missingCount ((i18n::Lang) l), i18n::totalCount());
+
+        // mise en page : aucun chevauchement, rien hors de la fenêtre, textes lisibles
+        pr = {};
+        appearance::save();
+        HitrProcessor p;
+        p.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* he = dynamic_cast<HitrEditor*> (ed.get());
+        int layoutProblems = 0;
+        for (auto lg : { i18n::en, i18n::fr })
+        {
+            pr.lang = lg; appearance::apply();
+            for (int pct : { 75, 100, 150 })
+            {
+                he->setUiSize (pct);
+                for (int sync : { 1, 0 })
+                {
+                    setP (p, "sync", (float) sync);
+                    for (int pg = 0; pg < 4; ++pg)
+                    {
+                        he->setPage (pg);
+                        for (int overlay = 0; overlay < 3; ++overlay)
+                        {
+                            he->showPresetBrowser (overlay == 1);
+                            he->showAppearance (overlay == 2);
+                            for (auto& prob : he->checkLayout())
+                            {
+                                if (++layoutProblems <= 25)
+                                    std::printf ("  %s %d %% page %d%s : %s\n", i18n::code (lg), pct, pg,
+                                                 overlay == 1 ? " (presets)" : (overlay == 2 ? " (apparence)" : ""), prob.toRawUTF8());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        he->showAppearance (false);
+        setP (p, "sync", 1.f);
+        if (layoutProblems > 0) ++failures;
+        std::printf ("INTERFACE mise en page : 2 langues x 3 tailles x 2 modes de temps x 4 pages x 3 vues, %d problème(s)  %s\n",
+                     layoutProblems, layoutProblems == 0 ? "OK" : "PROBLEME");
+        ed.reset();
+        pr = {};
+        appearance::apply();
+        prefsFile.deleteFile();
     }
 #endif
     std::printf (failures == 0 ? "\nTous les tests OK\n" : "\n%d test(s) a revoir\n", failures);

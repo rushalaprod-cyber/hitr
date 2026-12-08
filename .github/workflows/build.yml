@@ -51,6 +51,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/hitr-*-macos.*
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   windows:
     runs-on: windows-latest
@@ -91,3 +92,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/hitr-*-windows.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}
