@@ -1087,22 +1087,29 @@ void HitrProcessor::randomize()
 //==============================================================================
 void HitrProcessor::copySlotTo (int dest)
 {
+    const juce::ScopedLock sl (abLock);
     if (dest < 0 || dest > 3 || dest == abSlot) return;
     abState[(size_t) dest] = apvts.copyState();
 }
 
 bool HitrProcessor::slotHasState (int slot) const
 {
+    const juce::ScopedLock sl (abLock);
     return slot == abSlot || (slot >= 0 && slot < 4 && abState[(size_t) slot].isValid());
 }
 
 void HitrProcessor::selectSlot (int slot)
 {
-    if (slot < 0 || slot > 3 || slot == abSlot) return;
-    abState[(size_t) abSlot] = apvts.copyState();
-    abSlot = slot;
-    if (abState[(size_t) abSlot].isValid())
-        apvts.replaceState (abState[(size_t) abSlot].createCopy());
+    juce::ValueTree next;
+    {
+        const juce::ScopedLock sl (abLock);
+        if (slot < 0 || slot > 3 || slot == abSlot) return;
+        abState[(size_t) abSlot] = apvts.copyState();
+        abSlot = slot;
+        if (abState[(size_t) abSlot].isValid()) next = abState[(size_t) abSlot].createCopy();
+    }
+    // hors du verrou : replaceState prévient l'hôte et l'interface
+    if (next.isValid()) apvts.replaceState (next);
 }
 
 juce::AudioProcessorEditor* HitrProcessor::createEditor() { return new HitrEditor (*this); }
@@ -1111,6 +1118,22 @@ void HitrProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto st = apvts.copyState();
     st.setProperty ("presetName", presets.getCurrent(), nullptr);
+    // 2.0 (P0.3, comme ravenn 2.8.2) : slots A/B/C/D enregistrés dans le projet. Le slot actif est
+    // l'état lui-même ; les autres vont dans un enfant "AB" (ignoré par les versions précédentes).
+    juce::ValueTree ab ("AB");
+    {
+        const juce::ScopedLock sl (abLock);
+        ab.setProperty ("cur", abSlot, nullptr);
+        for (int k = 0; k < 4; ++k)
+            if (k != abSlot && abState[(size_t) k].isValid())
+            {
+                juce::ValueTree slot ("slot");
+                slot.setProperty ("i", k, nullptr);
+                slot.appendChild (abState[(size_t) k].createCopy(), nullptr);
+                ab.appendChild (slot, nullptr);
+            }
+    }
+    st.appendChild (ab, nullptr);
     if (auto xml = st.createXml())
         copyXmlToBinary (*xml, dest);
 }
@@ -1121,6 +1144,26 @@ void HitrProcessor::setStateInformation (const void* data, int size)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto st = juce::ValueTree::fromXml (*xml);
+            // 2.0 (P0.3) : slots A/B/C/D. Un projet d'avant 2.0 n'a pas d'enfant "AB" : les slots
+            // restent comme avant (comportement inchangé).
+            const auto ab = st.getChildWithName ("AB");
+            if (ab.isValid())
+            {
+                st.removeChild (ab, nullptr);   // ne doit pas entrer dans l'état des paramètres
+                const juce::ScopedLock sl (abLock);
+                for (auto& s : abState) s = {};
+                abSlot = juce::jlimit (0, 3, (int) ab.getProperty ("cur", 0));
+                for (auto slot : ab)
+                {
+                    const int k = (int) slot.getProperty ("i", -1);
+                    if (k < 0 || k > 3 || k == abSlot || slot.getNumChildren() == 0) continue;
+                    auto s = slot.getChild (0).createCopy();
+                    if (! s.hasType (apvts.state.getType())) continue;
+                    for (int c = s.getNumChildren(); --c >= 0;)   // jamais d'"AB" imbriqué
+                        if (s.getChild (c).hasType ("AB")) s.removeChild (c, nullptr);
+                    abState[(size_t) k] = s;
+                }
+            }
             if (st.hasProperty ("presetName")) presets.setCurrentName (st["presetName"].toString());
             apvts.replaceState (st);
             undo.clearUndoHistory();

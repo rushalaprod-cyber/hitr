@@ -157,8 +157,9 @@ private:
     std::vector<float> latL, latR;   // retard du signal sec (SOBRIÉTÉ sans saut de phase)
     int latW = 0;
 
-    std::array<juce::ValueTree, 4> abState;
+    std::array<juce::ValueTree, 4> abState;   // 2.0 (P0.3) : sauvés dans l'enfant "AB" de l'état
     int abSlot = 0;
+    juce::CriticalSection abLock;             // l'hôte peut demander l'état depuis un autre fil (jamais l'audio)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HitrProcessor)
 };
