@@ -140,7 +140,8 @@ private:
     void runChain (int k, const float* L, const float* R, int n, const StageParams& sp, double phase0, double thermHz);
     static int chainOf (int path) noexcept { return path == 4 ? 0 : path; }
     int delayOf (int path) const noexcept { return path == 4 ? 0 : latTotal; }
-    int padOf (int path) const noexcept { return delayOf (path) - chains[(size_t) chainOf (path)].lat; }
+    // retard après la chaîne : x1..x8 = latence fixe - suréchantillonnage - garde-fou (qui retarde lui-même)
+    int padOf (int path) const noexcept { return path == 4 ? 0 : latTotal - guardLat - chains[(size_t) chainOf (path)].lat; }
     void startTransition (int target);
     std::array<OsChain, 4> chains;
     // chemins : 0..3 = x1..x8 (latence fixe), 4 = NO LATENCY (chaîne x1, sans retard)
@@ -151,7 +152,14 @@ private:
 
     // sortie
     juce::SmoothedValue<float> outSmooth, bypassMix;
-    float finalLimGain = 1.0f;
+    // 2.0 (P0.4) : protection de sortie. Modes x1..x8 : garde-fou True Peak de ravenn (-0,3 dBTP,
+    // 1 ms d'anticipation, comprise dans la latence fixe). NO LATENCY : crête échantillon seulement.
+    static constexpr double outCeilDb = -0.3;
+    gdsp::Limiter ceilGuard;
+    bool guardActive = false, spActive = false;
+    double spGain = 1.0, spCeil = 1.0, spRel = 0.0;
+    std::vector<float> splitL, splitR;     // chemin entrant quand on passe entre NO LATENCY et x1..x8
+    void protectSamplePeak (double* x) noexcept;
     double agIn = 0, agOut = 0, autoG = 1.0;
     juce::AudioBuffer<float> dryBuf;
     std::vector<float> latL, latR;   // retard du signal sec (SOBRIÉTÉ sans saut de phase)

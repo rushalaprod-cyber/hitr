@@ -251,6 +251,37 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    // --p04render <dossier> : 2.0 (P0.4) écoute avant / après de la protection de sortie (48 kHz, 6 s, mélodie)
+    // substance 9 à dose 100 % avec OUTPUT +6 dB (x2 par défaut, puis NO LATENCY). Compile aussi avec -DHITR_OLD.
+    if (argc > 2 && juce::String (argv[1]) == "--p04render")
+    {
+        juce::File dir (juce::String::fromUTF8 (argv[2]));
+        dir.createDirectory();
+        for (int nl = 0; nl < 2; ++nl)
+        {
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, sr, block);
+            setP (p, "mode", 8.f); setP (p, "dose", 1.f); setP (p, "output", 6.f);
+            if (nl) setP (p, "noLatency", 1.f);
+            p.prepareToPlay (sr, block);
+            juce::AudioBuffer<float> all (2, (int) sr * seconds), buf (2, block);
+            juce::MidiBuffer midi;
+            double ph = 0.0, phB = 0.0;
+            for (int pos = 0; pos + block <= all.getNumSamples(); pos += block)
+            {
+                fillMelody (buf, pos, ph, phB);
+                p.processBlock (buf, midi);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, pos, buf, c, 0, block);
+            }
+            auto f = dir.getChildFile (nl ? "substance9_output+6_nolatency.wav" : "substance9_output+6_x2.wav");
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 32, {}, 0));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        }
+        return 0;
+    }
+
     // 2.0 (P0.3) : --slots-save <fichier> écrit un projet à 4 slots (actif : C) ; --state-load <fichier> le
     // relit et affiche les réglages actifs. --state-load compile aussi avec l'ancienne version (-DHITR_OLD) :
     // sert à vérifier qu'une 1.2.3 relit un projet 2.0 sans se tromper de réglages.
@@ -664,6 +695,207 @@ int main (int argc, char** argv)
             }
     }
 
+
+    // 2.0 (P0.4) : garde-fou True Peak. Mesure du VRAI True Peak de la sortie avec un compteur de référence
+    // indépendant du limiteur (suréchantillonnage 16x par sinus cardinal fenêtré de 128 points).
+    // x1..x8 : <= -0,3 dBTP ; NO LATENCY : crête ÉCHANTILLON <= -0,3 dBFS (True Peak non garanti, affiché).
+    // N'utilise que setP / processBlock : compile aussi avec l'ancienne version (-DHITR_OLD) pour l'avant / après.
+    {
+        std::printf ("\n");
+        // compteur True Peak de référence
+        constexpr int ovs = 16, half = 64;
+        static float tpk[ovs][2 * half];
+        static bool tpkInit = false;
+        if (! tpkInit)
+        {
+            for (int ph = 0; ph < ovs; ++ph)
+                for (int j = 0; j < 2 * half; ++j)
+                {
+                    const double d = (double) (j - (half - 1)) - (double) ph / ovs;
+                    const double sinc = std::abs (d) < 1e-12 ? 1.0 : std::sin (juce::MathConstants<double>::pi * d) / (juce::MathConstants<double>::pi * d);
+                    const double u = (d + half) / (2.0 * half);   // 0..1
+                    const double w = 0.42 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * u) + 0.08 * std::cos (2.0 * juce::MathConstants<double>::twoPi * u);
+                    tpk[ph][j] = (float) (sinc * w);
+                }
+            tpkInit = true;
+        }
+        auto truePeak = [&] (const std::vector<float>& x, size_t from)
+        {
+            double m = 0;
+            for (size_t i = from; i < x.size(); ++i) m = juce::jmax (m, (double) std::abs (x[i]));
+            const double thr = m * 0.4;   // les crêtes entre échantillons dépassent rarement +8 dB des voisins
+            for (size_t i = juce::jmax (from, (size_t) half); i + half < x.size(); ++i)
+            {
+                if (std::abs (x[i]) < thr && std::abs (x[i + 1]) < thr) continue;
+                for (int ph = 1; ph < ovs; ++ph)
+                {
+                    double y = 0;
+                    const float* k = tpk[ph];
+                    const float* xx = x.data() + i - (half - 1);
+                    for (int j = 0; j < 2 * half; ++j) y += (double) k[j] * xx[j];
+                    m = juce::jmax (m, std::abs (y));
+                }
+            }
+            return m;
+        };
+        auto samplePeak = [] (const std::vector<float>& x, size_t from)
+        { double m = 0; for (size_t i = from; i < x.size(); ++i) m = juce::jmax (m, (double) std::abs (x[i])); return m; };
+        auto db = [] (double v) { return juce::Decibels::gainToDecibels (v, -200.0); };
+
+        const char* sigName[7] = { "sinus fs/4 déphasé", "sinus 997 Hz", "sinus 15 kHz", "carré 1 kHz", "transitoires", "bruit blanc", "mélodie" };
+        auto makeSig = [] (int kind, double rate, int len, std::vector<float>& l, std::vector<float>& r)
+        {
+            l.assign ((size_t) len, 0.f); r.assign ((size_t) len, 0.f);
+            juce::Random rnd (11);
+            const double tp = juce::MathConstants<double>::twoPi;
+            double ph = 0, phB = 0;
+            for (int i = 0; i < len; ++i)
+            {
+                const double t = i / rate;
+                double v = 0, w = 0;
+                switch (kind)
+                {
+                    case 0: v = 0.89 * std::sin (juce::MathConstants<double>::halfPi * i + juce::MathConstants<double>::pi / 4); break;
+                    case 1: v = 0.89 * std::sin (tp * 997.0 * t); break;
+                    case 2: v = 0.89 * std::sin (tp * 15000.0 * t); break;
+                    case 3: v = std::fmod (t * 1000.0, 1.0) < 0.5 ? 0.7 : -0.7; break;
+                    case 4:
+                    {
+                        const double tt = std::fmod (t, 0.25);
+                        v = 0.89 * std::exp (-tt * 18.0) * std::sin (tp * 55.0 * tt * (1.0 + 2.0 * std::exp (-tt * 40.0)));
+                        const int k = i % (int) (rate * 0.125);
+                        if (k == 100) v = 0.89; else if (k == 101) v = -0.89;   // clics : paire +/-, pire cas entre deux échantillons
+                        break;
+                    }
+                    case 5: v = (rnd.nextFloat() * 2.f - 1.f) * 0.89f; w = (rnd.nextFloat() * 2.f - 1.f) * 0.89f; break;
+                    default:
+                    {
+                        static const double notes[] = { 440., 523.25, 659.25, 587.33, 493.88, 392., 440., 329.63 };
+                        ph += notes[(i / (int) (rate / 4)) % 8] / rate; phB += 80.0 / rate;
+                        v = 0.6 * std::sin (tp * ph) + 0.3 * std::sin (tp * phB);
+                        break;
+                    }
+                }
+                l[(size_t) i] = (float) v; r[(size_t) i] = (float) (kind == 5 ? w : v);
+            }
+        };
+        const char* pathName[3] = { "x1", "x8", "NO LATENCY" };
+        const double ceilDb = -0.3;
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+            for (int path = 0; path < 3; ++path)
+            {
+                double worstTp = -200, worstSp = -200;
+                juce::String worstWhat;
+                for (int kind = 0; kind < 7; ++kind)
+                    for (const float outDb : { 0.f, 6.f, 12.f })
+                    {
+                        const int len = (int) rate;   // 1 s
+                        std::vector<float> inL, inR, oL, oR;
+                        makeSig (kind, rate, len, inL, inR);
+                        HitrProcessor p;
+                        p.setPlayConfigDetails (2, 2, rate, block);
+                        setP (p, "mode", 42.f); setP (p, "dose", 0.f); setP (p, "grain", 0.f);   // CBD dose 0 : le master seul
+                        setP (p, "output", outDb);
+                        if (path == 2) setP (p, "noLatency", 1.f); else setP (p, "os", path == 0 ? 0.f : 3.f);
+                        p.prepareToPlay (rate, block);
+                        juce::AudioBuffer<float> buf (2, block);
+                        juce::MidiBuffer midi;
+                        for (int pos = 0; pos < len; pos += block)
+                        {
+                            const int m = juce::jmin (block, len - pos);
+                            buf.setSize (2, m, false, false, true);
+                            for (int i = 0; i < m; ++i) { buf.setSample (0, i, inL[(size_t) (pos + i)]); buf.setSample (1, i, inR[(size_t) (pos + i)]); }
+                            p.processBlock (buf, midi);
+                            for (int i = 0; i < m; ++i) { oL.push_back (buf.getSample (0, i)); oR.push_back (buf.getSample (1, i)); }
+                        }
+                        const size_t from = (size_t) (rate * 0.05);
+                        const double tpv = db (juce::jmax (truePeak (oL, from), truePeak (oR, from)));
+                        const double spv = db (juce::jmax (samplePeak (oL, from), samplePeak (oR, from)));
+                        if (rate == 48000.0 && outDb == 12.f)
+                            std::printf ("TRUE PEAK   48.0 kHz %-10s %-20s OUTPUT +12 : True Peak %+6.2f dBTP, crête échantillon %+6.2f dBFS\n",
+                                         pathName[path], sigName[kind], tpv, spv);
+                        if (tpv > worstTp) { worstTp = tpv; worstWhat = juce::String (sigName[kind]) + " OUTPUT +" + juce::String ((int) outDb); }
+                        worstSp = juce::jmax (worstSp, spv);
+                    }
+                const bool ok = path == 2 ? worstSp <= ceilDb + 1e-4 : worstTp <= ceilDb + 0.01;
+                if (! ok) ++failures;
+                std::printf ("TRUE PEAK %5.1f kHz %-10s pire True Peak %+6.2f dBTP (%s), pire crête échantillon %+6.2f dBFS  %s%s\n",
+                             rate / 1000.0, pathName[path], worstTp, worstWhat.toRawUTF8(), worstSp, ok ? "OK" : "PROBLEME",
+                             path == 2 ? "  (NO LATENCY : crête échantillon seulement)" : "");
+            }
+
+        // les 50 substances à fond (dose 100 %, OUTPUT +6 dB), mode par défaut (x2), 48 kHz
+        {
+            double worst = -200; int worstM = 0;
+            for (int m = 0; m < hitr::numModes; ++m)
+            {
+                HitrProcessor p;
+                p.setPlayConfigDetails (2, 2, sr, block);
+                setP (p, "mode", (float) m); setP (p, "dose", 1.f); setP (p, "output", 6.f);
+                p.prepareToPlay (sr, block);
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer midi;
+                std::vector<float> oL, oR;
+                double ph = 0.0, phB = 0.0;
+                for (int pos = 0; pos < (int) sr * 3; pos += block)
+                {
+                    fillMelody (buf, pos, ph, phB);
+                    p.processBlock (buf, midi);
+                    for (int i = 0; i < block; ++i) { oL.push_back (buf.getSample (0, i)); oR.push_back (buf.getSample (1, i)); }
+                }
+                const double tpv = db (juce::jmax (truePeak (oL, 2400), truePeak (oR, 2400)));
+                if (tpv > worst) { worst = tpv; worstM = m; }
+            }
+            const bool ok = worst <= ceilDb + 0.01;
+            if (! ok) ++failures;
+            std::printf ("TRUE PEAK   50 substances, dose 100 %%, OUTPUT +6 dB (x2) : pire %+6.2f dBTP (substance %d)  %s\n",
+                         worst, worstM + 1, ok ? "OK" : "PROBLEME");
+        }
+
+        // distorsion ajoutée par la protection : sinus 997 Hz poussé de 6 dB au-dessus du plafond (régime établi)
+        for (int path : { 1, 2 })
+        {
+            const double rate = 48000.0;
+            const int len = (int) rate;
+            std::vector<float> inL, inR, o;
+            makeSig (1, rate, len, inL, inR);
+            HitrProcessor p;
+            p.setPlayConfigDetails (2, 2, rate, block);
+            setP (p, "mode", 42.f); setP (p, "dose", 0.f); setP (p, "grain", 0.f);
+            setP (p, "output", 6.f);
+            if (path == 2) setP (p, "noLatency", 1.f); else setP (p, "os", 3.f);
+            p.prepareToPlay (rate, block);
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            for (int pos = 0; pos < len; pos += block)
+            {
+                for (int i = 0; i < block; ++i) { const float v = pos + i < len ? inL[(size_t) (pos + i)] : 0.f; buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                p.processBlock (buf, midi);
+                for (int i = 0; i < block; ++i) o.push_back (buf.getSample (0, i));
+            }
+            // ajustement d'un sinus 997 Hz (+ continu) sur 0,5..0,9 s, reste = distorsion + bruit
+            double sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, cxx = 0, cyy = 0, cxy = 0, n = 0, e = 0, pw = 0;
+            juce::ignoreUnused (sxx, sxy, syy, sx, sy, cxx, cyy, cxy);
+            const int a = (int) (rate * 0.5), b = (int) (rate * 0.9);
+            double S = 0, C = 0, SS = 0, CC = 0, SC = 0;
+            for (int i = a; i < b; ++i)
+            {
+                const double w = juce::MathConstants<double>::twoPi * 997.0 * i / rate;
+                const double si = std::sin (w), co = std::cos (w);
+                S += o[(size_t) i] * si; C += o[(size_t) i] * co; SS += si * si; CC += co * co; SC += si * co; n += 1;
+            }
+            const double det = SS * CC - SC * SC;
+            const double ka = (S * CC - C * SC) / det, kb = (C * SS - S * SC) / det;
+            for (int i = a; i < b; ++i)
+            {
+                const double w = juce::MathConstants<double>::twoPi * 997.0 * i / rate;
+                const double fit = ka * std::sin (w) + kb * std::cos (w);
+                e += (o[(size_t) i] - fit) * (o[(size_t) i] - fit); pw += fit * fit;
+            }
+            std::printf ("TRUE PEAK   distorsion de la protection (%s, sinus 997 Hz, 6 dB au-dessus du plafond) : THD+N %.1f dB, niveau %+5.2f dBFS crête\n",
+                         path == 2 ? "NO LATENCY" : "x8", 10.0 * std::log10 (e / pw + 1e-30), db (std::sqrt (2.0 * pw / n)));
+        }
+    }
 
 #ifndef HITR_OLD
     // 2.0 (P0.3) : slots A/B/C/D sauvés dans le projet (enfant "AB"), comme ravenn 2.8.2.
